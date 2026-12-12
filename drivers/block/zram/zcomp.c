@@ -11,9 +11,99 @@
 #include <linux/sched.h>
 #include <linux/cpu.h>
 #include <linux/crypto.h>
+#include <linux/mm.h>
+#include <linux/moduleparam.h>
 #include <linux/vmalloc.h>
+#if IS_ENABLED(CONFIG_ZSTD_COMPRESS) && IS_ENABLED(CONFIG_ZSTD_DECOMPRESS)
+#include <linux/zstd.h>
+#endif
 
 #include "zcomp.h"
+
+#if IS_ENABLED(CONFIG_ZSTD_COMPRESS) && IS_ENABLED(CONFIG_ZSTD_DECOMPRESS)
+static int zstd_level = 3;
+module_param(zstd_level, int, 0644);
+MODULE_PARM_DESC(zstd_level,
+		 "Default Zstd compression level for zram native backend (1-22, default: 3)");
+
+struct zcomp_zstd_ctx {
+	ZSTD_CCtx *cctx;
+	ZSTD_DCtx *dctx;
+	void *cwksp;
+	void *dwksp;
+	ZSTD_parameters params;
+};
+
+static void zcomp_zstd_ctx_free(struct zcomp_zstd_ctx *zctx)
+{
+	if (!zctx)
+		return;
+	kvfree(zctx->cwksp);
+	kvfree(zctx->dwksp);
+	kfree(zctx);
+}
+
+static struct zcomp_zstd_ctx *zcomp_zstd_ctx_alloc(int level)
+{
+	struct zcomp_zstd_ctx *zctx;
+	size_t cwksp_size;
+	size_t dwksp_size;
+
+	zctx = kzalloc(sizeof(*zctx), GFP_KERNEL);
+	if (!zctx)
+		return NULL;
+
+	/* Fix srcSize to PAGE_SIZE so zstd shrinks window/hash/chain tables cleanly. */
+	zctx->params = ZSTD_getParams(level, PAGE_SIZE, 0);
+	cwksp_size = ZSTD_CCtxWorkspaceBound(zctx->params.cParams);
+	dwksp_size = ZSTD_DCtxWorkspaceBound();
+
+	zctx->cwksp = kvzalloc(cwksp_size, GFP_KERNEL);
+	if (!zctx->cwksp)
+		goto err;
+	zctx->cctx = ZSTD_initCCtx(zctx->cwksp, cwksp_size);
+	if (!zctx->cctx)
+		goto err;
+
+	zctx->dwksp = kvzalloc(dwksp_size, GFP_KERNEL);
+	if (!zctx->dwksp)
+		goto err;
+	zctx->dctx = ZSTD_initDCtx(zctx->dwksp, dwksp_size);
+	if (!zctx->dctx)
+		goto err;
+
+	return zctx;
+err:
+	zcomp_zstd_ctx_free(zctx);
+	return NULL;
+}
+
+static int zcomp_zstd_compress(struct zcomp_zstd_ctx *zctx,
+			       const void *src, void *dst,
+			       unsigned int *dst_len)
+{
+	size_t out_len;
+
+	out_len = ZSTD_compressCCtx(zctx->cctx, dst, *dst_len,
+				    src, PAGE_SIZE, zctx->params);
+	if (ZSTD_isError(out_len))
+		return -EINVAL;
+	*dst_len = out_len;
+	return 0;
+}
+
+static int zcomp_zstd_decompress(struct zcomp_zstd_ctx *zctx,
+				 const void *src, unsigned int src_len,
+				 void *dst)
+{
+	size_t out_len;
+
+	out_len = ZSTD_decompressDCtx(zctx->dctx, dst, PAGE_SIZE, src, src_len);
+	if (ZSTD_isError(out_len) || out_len != PAGE_SIZE)
+		return -EINVAL;
+	return 0;
+}
+#endif
 
 static const char * const backends[] = {
 	"lzo",
@@ -27,13 +117,18 @@ static const char * const backends[] = {
 #if IS_ENABLED(CONFIG_CRYPTO_842)
 	"842",
 #endif
-#if IS_ENABLED(CONFIG_CRYPTO_ZSTD)
+#if IS_ENABLED(CONFIG_CRYPTO_ZSTD) || \
+	(IS_ENABLED(CONFIG_ZSTD_COMPRESS) && IS_ENABLED(CONFIG_ZSTD_DECOMPRESS))
 	"zstd",
 #endif
 };
 
 static void zcomp_strm_free(struct zcomp_strm *zstrm)
 {
+#if IS_ENABLED(CONFIG_ZSTD_COMPRESS) && IS_ENABLED(CONFIG_ZSTD_DECOMPRESS)
+	zcomp_zstd_ctx_free(zstrm->zstd);
+	zstrm->zstd = NULL;
+#endif
 	if (!IS_ERR_OR_NULL(zstrm->tfm))
 		crypto_free_comp(zstrm->tfm);
 	vfree(zstrm->buffer);
@@ -42,18 +137,35 @@ static void zcomp_strm_free(struct zcomp_strm *zstrm)
 }
 
 /*
- * Initialize zcomp_strm structure with ->tfm initialized by backend, and
- * ->buffer. Return a negative value on error.
+ * Initialize zcomp_strm structure with ->tfm or native zstd backend,
+ * and ->buffer. Return a negative value on error.
  */
 static int zcomp_strm_init(struct zcomp_strm *zstrm, struct zcomp *comp)
 {
-	zstrm->tfm = crypto_alloc_comp(comp->name, 0, 0);
+	zstrm->tfm = NULL;
+#if IS_ENABLED(CONFIG_ZSTD_COMPRESS) && IS_ENABLED(CONFIG_ZSTD_DECOMPRESS)
+	zstrm->zstd = NULL;
+	if (comp->use_native_zstd) {
+		zstrm->zstd = zcomp_zstd_ctx_alloc(comp->zstd_level);
+		if (!zstrm->zstd)
+			return -ENOMEM;
+	} else
+#endif
+	{
+		zstrm->tfm = crypto_alloc_comp(comp->name, 0, 0);
+	}
 	/*
 	 * allocate 2 pages. 1 for compressed data, plus 1 extra for the
 	 * case when compressed size is larger than the original one
 	 */
 	zstrm->buffer = vzalloc(2 * PAGE_SIZE);
-	if (IS_ERR_OR_NULL(zstrm->tfm) || !zstrm->buffer) {
+	if (
+#if IS_ENABLED(CONFIG_ZSTD_COMPRESS) && IS_ENABLED(CONFIG_ZSTD_DECOMPRESS)
+	    (!comp->use_native_zstd && IS_ERR_OR_NULL(zstrm->tfm)) ||
+#else
+	    IS_ERR_OR_NULL(zstrm->tfm) ||
+#endif
+	    !zstrm->buffer) {
 		zcomp_strm_free(zstrm);
 		return -ENOMEM;
 	}
@@ -62,6 +174,10 @@ static int zcomp_strm_init(struct zcomp_strm *zstrm, struct zcomp *comp)
 
 bool zcomp_available_algorithm(const char *comp)
 {
+#if IS_ENABLED(CONFIG_ZSTD_COMPRESS) && IS_ENABLED(CONFIG_ZSTD_DECOMPRESS)
+	if (!strcmp(comp, "zstd"))
+		return true;
+#endif
 	/*
 	 * Crypto does not ignore a trailing new line symbol,
 	 * so make sure you don't supply a string containing
@@ -132,6 +248,11 @@ int zcomp_compress(struct zcomp_strm *zstrm,
 	 */
 	*dst_len = PAGE_SIZE * 2;
 
+#if IS_ENABLED(CONFIG_ZSTD_COMPRESS) && IS_ENABLED(CONFIG_ZSTD_DECOMPRESS)
+	if (zstrm->zstd)
+		return zcomp_zstd_compress(zstrm->zstd, src,
+					   zstrm->buffer, dst_len);
+#endif
 	return crypto_comp_compress(zstrm->tfm,
 			src, PAGE_SIZE,
 			zstrm->buffer, dst_len);
@@ -142,6 +263,10 @@ int zcomp_decompress(struct zcomp_strm *zstrm,
 {
 	unsigned int dst_len = PAGE_SIZE;
 
+#if IS_ENABLED(CONFIG_ZSTD_COMPRESS) && IS_ENABLED(CONFIG_ZSTD_DECOMPRESS)
+	if (zstrm->zstd)
+		return zcomp_zstd_decompress(zstrm->zstd, src, src_len, dst);
+#endif
 	return crypto_comp_decompress(zstrm->tfm,
 			src, src_len,
 			dst, &dst_len);
@@ -223,10 +348,28 @@ struct zcomp *zcomp_create(const char *compress)
 		return ERR_PTR(-ENOMEM);
 
 	comp->name = compress;
+#if IS_ENABLED(CONFIG_ZSTD_COMPRESS) && IS_ENABLED(CONFIG_ZSTD_DECOMPRESS)
+	if (!strcmp(compress, "zstd")) {
+		comp->use_native_zstd = true;
+		comp->zstd_level = clamp_t(int, READ_ONCE(zstd_level),
+					   1, ZSTD_maxCLevel());
+	}
+#endif
 	error = zcomp_init(comp);
 	if (error) {
 		kfree(comp);
 		return ERR_PTR(error);
 	}
+#if IS_ENABLED(CONFIG_ZSTD_COMPRESS) && IS_ENABLED(CONFIG_ZSTD_DECOMPRESS)
+	if (comp->use_native_zstd) {
+		const ZSTD_parameters params =
+			ZSTD_getParams(comp->zstd_level, PAGE_SIZE, 0);
+
+		pr_info("zram: using native zstd backend (level=%d, cwksp=%zu B, dwksp=%zu B)\n",
+			comp->zstd_level,
+			ZSTD_CCtxWorkspaceBound(params.cParams),
+			ZSTD_DCtxWorkspaceBound());
+	}
+#endif
 	return comp;
 }

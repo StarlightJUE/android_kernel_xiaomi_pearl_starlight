@@ -7,12 +7,17 @@
 #define _ZCOMP_H_
 #include <linux/local_lock.h>
 
+struct zcomp_zstd_ctx;
+
 struct zcomp_strm {
 	/* The members ->buffer and ->tfm are protected by ->lock. */
 	local_lock_t lock;
 	/* compression/decompression buffer */
 	void *buffer;
 	struct crypto_comp *tfm;
+#if IS_ENABLED(CONFIG_ZSTD_COMPRESS) && IS_ENABLED(CONFIG_ZSTD_DECOMPRESS)
+	struct zcomp_zstd_ctx *zstd;
+#endif
 };
 
 /* dynamic per-device compression frontend */
@@ -20,6 +25,10 @@ struct zcomp {
 	struct zcomp_strm __percpu *stream;
 	const char *name;
 	struct hlist_node node;
+#if IS_ENABLED(CONFIG_ZSTD_COMPRESS) && IS_ENABLED(CONFIG_ZSTD_DECOMPRESS)
+	bool use_native_zstd;
+	int zstd_level;
+#endif
 };
 
 int zcomp_cpu_up_prepare(unsigned int cpu, struct hlist_node *node);
