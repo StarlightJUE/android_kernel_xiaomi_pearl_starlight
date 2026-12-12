@@ -1,0 +1,87 @@
+# Pearl Kernel (`5.10.240-Starlight-Neko-Meow`)
+
+简体中文 | [English](README.md)
+
+适用于 **Redmi Note 12T Pro (`pearl`)**（联发科天玑 8200-Ultra / `MT6895`，ARM64 Cortex-A55 + Cortex-A78）的自定义 Linux `5.10.240` 内核源码树，基于 [`Xiaomi-MT6896-OSS/android_kernel_xiaomi_mt6895`](https://github.com/Xiaomi-MT6896-OSS/android_kernel_xiaomi_mt6895)（`cc3f4cea5`）构建与优化。
+
+---
+
+## 主要定制与优化内容
+
+### 1. ZRAM 原生 `PAGE_SIZE` 裁剪版 Zstd 后端（`drivers/block/zram/zcomp.{h,c}`）
+- 绕过旧版通用 `crypto/zstd` 包装层（原接口初始化时传 `srcSize=0`，在默认 `level=3` 下按 `windowLog=20` / 1 MB 窗口分配工作区，每核心光压缩工作区就占用 ~1.25 MB 内存且严重污染 L2 缓存），参考 Linux 6.10+ 的 `backend_zstd` 思路，直接在 `zram` 中接入原生 `lib/zstd` 后端。
+- 初始化时传入 `ZSTD_getParams(level, PAGE_SIZE, 0)`，让 `ZSTD_adjustCParams()` 将 `windowLog`、`hashLog` 与 `chainLog` 统一收紧到 4 KB 窗口（`12`），单核压缩工作区体积锐减 **~96%**：
+  - 默认 `zstd_level=3`（`ZSTD_dfast`）：每流仅约 **~51 KB** 压缩工作区 + **~140 KB** 解压工作区（可稳稳留在 L1d / L2 缓存内，不再洗穿 L2 缓存）。
+  - 可选 `zstd_level=1`（`ZSTD_fast`）：每流仅约 **~35 KB** 压缩工作区。
+- 使用 `kvzalloc()` / `kvfree()` 分配流工作区，并在创建 `struct zcomp_zstd_ctx` 时锁定对应的 `ZSTD_parameters`，避免运行时调整参数导致缓冲区越界。
+- 提供可动态调节的模块参数 `zram.zstd_level`（范围 `1–22`，默认 `3`，sysfs 权限 `0644`，路径 `/sys/module/zram/parameters/zstd_level`）。
+
+### 2. 基于实机硬件审计的内核精简（`arch/arm64/configs/vendor/starlight/trim_pearl.fragment`）
+对照 `mt6895.dtb`、实机运行态模块、`vendor_boot` 第一阶段 ramdisk（181 个 `.ko`）、`vendor_dlkm`（`modules.load` 共 175 个 `.ko`）与全量 `.ko` 符号依赖表完成精细裁剪：
+- 禁用高通、海思、展锐、全志、三星与 Freescale 等非联发科平台代码及 `ARM_SMMU*`（保留 `mtk_iommu.ko` 依赖的 `IOMMU_IO_PGTABLE_LPAE`）。
+- 裁剪 35 项非 Cortex-A55 / Cortex-A78 的 CPU Errata 补丁（仅保留 `1024718`、`1530923`、`3194386`）。
+- 移除手机无硬件的总线与协议（`PCI`、`CAN`、`IEEE802154`、`6LOWPAN`、`TIPC`、`L2TP`、`PPTP`、`KVM`、`VHOST_MENU`、`VSOCKETS`、`NET_VENDOR_*` 有线网卡菜单），同时精确保留联发科 GenieZone TEE（`gz_virtio_mod.ko`）依赖的 `VIRTIO` 与 USB 网卡（`asix`、`ax88179_178a`）依赖的 `PHYLINK`。
+- 关闭 `KASAN`、`KASAN_HW_TAGS`、`DEBUG_INFO`、`PAGE_OWNER`、`ANDROID_DEBUG_SYMBOLS` 与无关的旧代联发科芯片/FPGA 测试模块（`adsp-v1`、ISP5/ISP6s 相机模块、`mt6359p`、`rtc-mt6397`、`tcpc_mt6360`、`st21nfc`、`st54spi`、`phy-mtk-fpgaphy`），并保留编译期头文件依赖的 `CONFIG_MFD_MT6397`（`scp_dvfs.c` 使用）以及原厂第一阶段 ramdisk 必需的 `iommu_test.ko`、`mtk-mmc-dbg.ko`。
+
+### 3. 其他特性与修复
+- **内置文件系统支持（`fs_ntfs3_btrfs.fragment`）**：向后移植 Paragon NTFS3 读写驱动（`fs/ntfs3/`）并内置 Btrfs 文件系统支持（含 POSIX ACL 与 UTF-8 NLS）。
+- **Ashmem 内存映射修复（`drivers/staging/android/ashmem.c`）**：补回 `ashmem_mmap` 中缺失的 `out` 标签与 `mutex_unlock`，避免异常路径死锁。
+- **宽松 LKM 与版本标识定制（`relaxed.fragment`、`brand_starlight.fragment`）**：关闭 `CFI_CLANG`、`LTO_CLANG*`、`MODVERSIONS`，并将内核版本串固定为干净的 `5.10.240-Starlight-Neko-Meow`（不带 git SHA 后缀），完美兼容外部 KernelSU LKM 以及单模块热替换编译（如直接替换 `zram.ko` 而无需重刷整包）。
+
+---
+
+## 随树附带的配置片段
+
+全部位于 `arch/arm64/configs/vendor/starlight/` 目录：
+- `relaxed.fragment`：关闭 CFI / LTO / MODVERSIONS，开启 kallsyms / ftrace / kprobes / ikconfig 等开发观测能力。
+- `fs_ntfs3_btrfs.fragment`：启用内置 `NTFS3_FS`（含 `LZX_XPRESS` 与 POSIX ACL）及 `BTRFS_FS`。
+- `trim_pearl.fragment`：面向 Pearl / MT6895 实机核验过的可选精简配置片段。
+- `brand_starlight.fragment`：设定纯净的 `5.10.240-Starlight-Neko-Meow` 内核版本号。
+
+---
+
+## 编译指南
+
+需要 AOSP Clang（实测基于 `clang-r416183b`）以及常见 Linux 内核宿主机构建工具（`make`、`bison`、`flex`、`bc`、`perl`、`python3`、`lz4`、`dtc`、`libssl-dev`、`libelf-dev`）。
+
+### 1. 生成配置并完整编译
+```sh
+export PATH="/path/to/clang-r416183b/bin:$PATH"
+OUT=out
+
+scripts/kconfig/merge_config.sh -m -O "$OUT" \
+  arch/arm64/configs/gki_defconfig \
+  arch/arm64/configs/vendor/xiaomi_mt6895.config \
+  arch/arm64/configs/vendor/pearl.config \
+  arch/arm64/configs/vendor/starlight/relaxed.fragment \
+  arch/arm64/configs/vendor/starlight/fs_ntfs3_btrfs.fragment \
+  arch/arm64/configs/vendor/starlight/brand_starlight.fragment
+# 可选：如果希望精简无用芯片与调试段，可再追加 arch/arm64/configs/vendor/starlight/trim_pearl.fragment
+
+make -C . O="$OUT" ARCH=arm64 LLVM=1 LLVM_IAS=1 -j"$(nproc)" olddefconfig
+make -C . O="$OUT" ARCH=arm64 LLVM=1 LLVM_IAS=1 -j"$(nproc)" \
+  Image.gz vendor/mediatek/mt6895.dtb modules
+```
+
+### 2. 单模块增量重编（例如热替换 `zram.ko`）
+```sh
+make -C . O="$OUT" ARCH=arm64 LLVM=1 LLVM_IAS=1 -j"$(nproc)" M=drivers/block/zram modules
+llvm-strip --strip-debug -o zram.ko "$OUT/drivers/block/zram/zram.ko"
+```
+
+### 3. 实机运行期检查（需要 Root 权限）
+```sh
+dmesg | grep -i zram
+# 预期输出类似：zram: using native zstd backend (level=3, cwksp=... B, dwksp=... B)
+
+cat /sys/module/zram/parameters/zstd_level
+cat /sys/block/zram0/comp_algorithm
+```
+
+---
+
+## 致谢与开源协议
+- 本项目遵循 GNU General Public License v2.0（`GPL-2.0`）协议开源。
+- 上游基础源码来自 [`Xiaomi-MT6896-OSS/android_kernel_xiaomi_mt6895`](https://github.com/Xiaomi-MT6896-OSS/android_kernel_xiaomi_mt6895) 及 XagaForge 贡献者。
+- NTFS3 驱动移植自上游 Linux 主线 / Paragon Software。
+- 感谢 KernelSU / KernelSU-Next 提供的 LKM 生态支持。

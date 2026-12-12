@@ -1,5 +1,7 @@
 # Pearl Kernel (`5.10.240-Starlight-Neko-Meow`)
 
+[简体中文](README_zh-CN.md) | English
+
 Custom Linux `5.10.240` kernel tree for **Redmi Note 12T Pro (`pearl`)** (MediaTek Dimensity 8200-Ultra / `MT6895`, ARM64 Cortex-A55 + Cortex-A78), forked from [`Xiaomi-MT6896-OSS/android_kernel_xiaomi_mt6895`](https://github.com/Xiaomi-MT6896-OSS/android_kernel_xiaomi_mt6895) (`cc3f4cea5`).
 
 ---
