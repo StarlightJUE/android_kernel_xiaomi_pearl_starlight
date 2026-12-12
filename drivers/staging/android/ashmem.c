@@ -444,7 +444,10 @@ static int ashmem_mmap(struct file *file, struct vm_area_struct *vma)
 			fput(vma->vm_file);
 		vma->vm_file = asma->file;
 	}
-	return 0;
+
+out:
+	mutex_unlock(&ashmem_mutex);
+	return ret;
 }
 
 /*
