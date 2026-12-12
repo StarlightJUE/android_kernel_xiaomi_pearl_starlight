@@ -1,0 +1,4 @@
+# Custom branding for 5.10.240-Starlight-Neko-Meow (clean release string without git SHA or '+')
+CONFIG_LOCALVERSION="-Starlight-Neko-Meow"
+# CONFIG_LOCALVERSION_AUTO is not set
+# CONFIG_LOCALVERSION_SHA is not set

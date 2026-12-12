@@ -1,150 +1,85 @@
-# How do I submit patches to Android Common Kernels
+# Pearl Kernel (`5.10.240-Starlight-Neko-Meow`)
 
-1. BEST: Make all of your changes to upstream Linux. If appropriate, backport to the stable releases.
-   These patches will be merged automatically in the corresponding common kernels. If the patch is already
-   in upstream Linux, post a backport of the patch that conforms to the patch requirements below.
-   - Do not send patches upstream that contain only symbol exports. To be considered for upstream Linux,
-additions of `EXPORT_SYMBOL_GPL()` require an in-tree modular driver that uses the symbol -- so include
-the new driver or changes to an existing driver in the same patchset as the export.
-   - When sending patches upstream, the commit message must contain a clear case for why the patch
-is needed and beneficial to the community. Enabling out-of-tree drivers or functionality is not
-not a persuasive case.
+Custom Linux `5.10.240` kernel tree for **Redmi Note 12T Pro (`pearl`)** (MediaTek Dimensity 8200-Ultra / `MT6895`, ARM64 Cortex-A55 + Cortex-A78), forked from [`Xiaomi-MT6896-OSS/android_kernel_xiaomi_mt6895`](https://github.com/Xiaomi-MT6896-OSS/android_kernel_xiaomi_mt6895) (`cc3f4cea5`).
 
-2. LESS GOOD: Develop your patches out-of-tree (from an upstream Linux point-of-view). Unless these are
-   fixing an Android-specific bug, these are very unlikely to be accepted unless they have been
-   coordinated with kernel-team@android.com. If you want to proceed, post a patch that conforms to the
-   patch requirements below.
+---
 
-# Common Kernel patch requirements
+## Key Customizations
 
-- All patches must conform to the Linux kernel coding standards and pass `script/checkpatch.pl`
-- Patches shall not break gki_defconfig or allmodconfig builds for arm, arm64, x86, x86_64 architectures
-(see  https://source.android.com/setup/build/building-kernels)
-- If the patch is not merged from an upstream branch, the subject must be tagged with the type of patch:
-`UPSTREAM:`, `BACKPORT:`, `FROMGIT:`, `FROMLIST:`, or `ANDROID:`.
-- All patches must have a `Change-Id:` tag (see https://gerrit-review.googlesource.com/Documentation/user-changeid.html)
-- If an Android bug has been assigned, there must be a `Bug:` tag.
-- All patches must have a `Signed-off-by:` tag by the author and the submitter
+### 1. Native `PAGE_SIZE`-Tuned Zstd Backend for ZRAM (`drivers/block/zram/zcomp.{h,c}`)
+- Bypasses the legacy `crypto/zstd` wrapper (which ignores input size and allocates ~1.25 MB compression workspace per CPU core with a 1 MB / `windowLog=20` window at `level=3`), mirroring the Linux 6.10+ `backend_zstd` approach directly via `lib/zstd`.
+- Calls `ZSTD_getParams(level, PAGE_SIZE, 0)` so `ZSTD_adjustCParams()` shrinks `windowLog`, `hashLog`, and `chainLog` to a 4 KB window (`12`), reducing per-CPU compression workspace by **~96%**:
+  - Default `zstd_level=3` (`ZSTD_dfast`): ~51 KB compression workspace + ~140 KB decompression workspace per stream (fits inside L1d / L2 cache instead of thrashing L2).
+  - Optional `zstd_level=1` (`ZSTD_fast`): ~35 KB compression workspace per stream.
+- Uses `kvzalloc()` / `kvfree()` for stream workspaces and locks `ZSTD_parameters` into each `struct zcomp_zstd_ctx` at stream creation.
+- Exposes runtime/module parameter `zram.zstd_level` (`1–22`, default `3`, sysfs `0644` at `/sys/module/zram/parameters/zstd_level`).
 
-Additional requirements are listed below based on patch type
+### 2. Hardware-Audited Kernel Trimming (`arch/arm64/configs/vendor/starlight/trim_pearl.fragment`)
+Audited against `mt6895.dtb`, live device modules, `vendor_boot` first-stage ramdisk (181 `.ko` modules), `vendor_dlkm` (`modules.load`, 175 `.ko` modules), and `.ko` symbol dependencies:
+- Disables unrelated non-MTK SoCs (`ARCH_QCOM`, `ARCH_HISI`, `ARCH_SPRD`, `ARCH_SUNXI`, Samsung/FSL serials, `ARM_SMMU*`) while preserving `IOMMU_IO_PGTABLE_LPAE` required by `mtk_iommu.ko`.
+- Prunes 35 non-Cortex-A55/A78 CPU errata (keeping `1024718`, `1530923`, `3194386`).
+- Removes unused buses/protocols (`PCI`, `CAN`, `IEEE802154`, `6LOWPAN`, `TIPC`, `L2TP`, `PPTP`, `KVM`, `VHOST_MENU`, `VSOCKETS`, `NET_VENDOR_*`) while preserving `VIRTIO` (used by MediaTek GenieZone TEE `gz_virtio_mod.ko`) and `PHYLINK` (USB Ethernet adapters `asix` / `ax88179_178a`).
+- Disables `KASAN`, `KASAN_HW_TAGS`, `DEBUG_INFO`, `PAGE_OWNER`, and `ANDROID_DEBUG_SYMBOLS` alongside orphan legacy MTK chip/FPGA modules (`adsp-v1`, ISP5/ISP6s camera, `mt6359p`, `rtc-mt6397`, `tcpc_mt6360`, `st21nfc`, `st54spi`, `phy-mtk-fpgaphy`), while retaining `CONFIG_MFD_MT6397` (required at compile time by `scp_dvfs.c`) and first-stage ramdisk modules (`iommu_test.ko`, `mtk-mmc-dbg.ko`).
 
-## Requirements for backports from mainline Linux: `UPSTREAM:`, `BACKPORT:`
+### 3. Additional Features & Fixes
+- **Built-in Filesystems (`fs_ntfs3_btrfs.fragment`)**: Backported Paragon NTFS3 read-write driver (`fs/ntfs3/`) and Btrfs with POSIX ACL and UTF-8 NLS enabled.
+- **Ashmem Fix (`drivers/staging/android/ashmem.c`)**: Restores the missing `out` label and `mutex_unlock` in `ashmem_mmap`.
+- **Relaxed LKM & Clean Branding (`relaxed.fragment`, `brand_starlight.fragment`)**: Disables `CFI_CLANG`, `LTO_CLANG*`, and `MODVERSIONS` with `CONFIG_LOCALVERSION="-Starlight-Neko-Meow"` (clean `5.10.240-Starlight-Neko-Meow` release string without git SHA suffix), allowing out-of-tree KernelSU LKM and drop-in single-module rebuilds (`zram.ko`).
 
-- If the patch is a cherry-pick from Linux mainline with no changes at all
-    - tag the patch subject with `UPSTREAM:`.
-    - add upstream commit information with a `(cherry picked from commit ...)` line
-    - Example:
-        - if the upstream commit message is
-```
-        important patch from upstream
+---
 
-        This is the detailed description of the important patch
+## Bundled Config Fragments
 
-        Signed-off-by: Fred Jones <fred.jones@foo.org>
-```
->- then Joe Smith would upload the patch for the common kernel as
-```
-        UPSTREAM: important patch from upstream
+Located under `arch/arm64/configs/vendor/starlight/`:
+- `relaxed.fragment`: Disables CFI/LTO/MODVERSIONS; enables kallsyms/ftrace/kprobes/ikconfig.
+- `fs_ntfs3_btrfs.fragment`: Enables built-in `NTFS3_FS` (`LZX_XPRESS`, POSIX ACL) and `BTRFS_FS`.
+- `trim_pearl.fragment`: Optional Pearl/MT6895 hardware-verified trimming fragment.
+- `brand_starlight.fragment`: Sets clean `5.10.240-Starlight-Neko-Meow` release string.
 
-        This is the detailed description of the important patch
+---
 
-        Signed-off-by: Fred Jones <fred.jones@foo.org>
+## Building
 
-        Bug: 135791357
-        Change-Id: I4caaaa566ea080fa148c5e768bb1a0b6f7201c01
-        (cherry picked from commit c31e73121f4c1ec41143423ac6ce3ce6dafdcec1)
-        Signed-off-by: Joe Smith <joe.smith@foo.org>
-```
+Requires AOSP Clang (tested with `clang-r416183b`) and standard Linux kernel build tools (`make`, `bison`, `flex`, `bc`, `perl`, `python3`, `lz4`, `dtc`, `libssl-dev`, `libelf-dev`).
 
-- If the patch requires any changes from the upstream version, tag the patch with `BACKPORT:`
-instead of `UPSTREAM:`.
-    - use the same tags as `UPSTREAM:`
-    - add comments about the changes under the `(cherry picked from commit ...)` line
-    - Example:
-```
-        BACKPORT: important patch from upstream
+### 1. Configure & Full Build
+```sh
+export PATH="/path/to/clang-r416183b/bin:$PATH"
+OUT=out
 
-        This is the detailed description of the important patch
+scripts/kconfig/merge_config.sh -m -O "$OUT" \
+  arch/arm64/configs/gki_defconfig \
+  arch/arm64/configs/vendor/xiaomi_mt6895.config \
+  arch/arm64/configs/vendor/pearl.config \
+  arch/arm64/configs/vendor/starlight/relaxed.fragment \
+  arch/arm64/configs/vendor/starlight/fs_ntfs3_btrfs.fragment \
+  arch/arm64/configs/vendor/starlight/brand_starlight.fragment
+# Optional: append arch/arm64/configs/vendor/starlight/trim_pearl.fragment
 
-        Signed-off-by: Fred Jones <fred.jones@foo.org>
-
-        Bug: 135791357
-        Change-Id: I4caaaa566ea080fa148c5e768bb1a0b6f7201c01
-        (cherry picked from commit c31e73121f4c1ec41143423ac6ce3ce6dafdcec1)
-        [joe: Resolved minor conflict in drivers/foo/bar.c ]
-        Signed-off-by: Joe Smith <joe.smith@foo.org>
+make -C . O="$OUT" ARCH=arm64 LLVM=1 LLVM_IAS=1 -j"$(nproc)" olddefconfig
+make -C . O="$OUT" ARCH=arm64 LLVM=1 LLVM_IAS=1 -j"$(nproc)" \
+  Image.gz vendor/mediatek/mt6895.dtb modules
 ```
 
-## Requirements for other backports: `FROMGIT:`, `FROMLIST:`,
-
-- If the patch has been merged into an upstream maintainer tree, but has not yet
-been merged into Linux mainline
-    - tag the patch subject with `FROMGIT:`
-    - add info on where the patch came from as `(cherry picked from commit <sha1> <repo> <branch>)`. This
-must be a stable maintainer branch (not rebased, so don't use `linux-next` for example).
-    - if changes were required, use `BACKPORT: FROMGIT:`
-    - Example:
-        - if the commit message in the maintainer tree is
-```
-        important patch from upstream
-
-        This is the detailed description of the important patch
-
-        Signed-off-by: Fred Jones <fred.jones@foo.org>
-```
->- then Joe Smith would upload the patch for the common kernel as
-```
-        FROMGIT: important patch from upstream
-
-        This is the detailed description of the important patch
-
-        Signed-off-by: Fred Jones <fred.jones@foo.org>
-
-        Bug: 135791357
-        (cherry picked from commit 878a2fd9de10b03d11d2f622250285c7e63deace
-         https://git.kernel.org/pub/scm/linux/kernel/git/foo/bar.git test-branch)
-        Change-Id: I4caaaa566ea080fa148c5e768bb1a0b6f7201c01
-        Signed-off-by: Joe Smith <joe.smith@foo.org>
+### 2. Single-Module Rebuild (e.g. drop-in `zram.ko` update)
+```sh
+make -C . O="$OUT" ARCH=arm64 LLVM=1 LLVM_IAS=1 -j"$(nproc)" M=drivers/block/zram modules
+llvm-strip --strip-debug -o zram.ko "$OUT/drivers/block/zram/zram.ko"
 ```
 
+### 3. Runtime Verification (on rooted device)
+```sh
+dmesg | grep -i zram
+# Expected: zram: using native zstd backend (level=3, cwksp=... B, dwksp=... B)
 
-- If the patch has been submitted to LKML, but not accepted into any maintainer tree
-    - tag the patch subject with `FROMLIST:`
-    - add a `Link:` tag with a link to the submittal on lore.kernel.org
-    - add a `Bug:` tag with the Android bug (required for patches not accepted into
-a maintainer tree)
-    - if changes were required, use `BACKPORT: FROMLIST:`
-    - Example:
-```
-        FROMLIST: important patch from upstream
-
-        This is the detailed description of the important patch
-
-        Signed-off-by: Fred Jones <fred.jones@foo.org>
-
-        Bug: 135791357
-        Link: https://lore.kernel.org/lkml/20190619171517.GA17557@someone.com/
-        Change-Id: I4caaaa566ea080fa148c5e768bb1a0b6f7201c01
-        Signed-off-by: Joe Smith <joe.smith@foo.org>
+cat /sys/module/zram/parameters/zstd_level
+cat /sys/block/zram0/comp_algorithm
 ```
 
-## Requirements for Android-specific patches: `ANDROID:`
+---
 
-- If the patch is fixing a bug to Android-specific code
-    - tag the patch subject with `ANDROID:`
-    - add a `Fixes:` tag that cites the patch with the bug
-    - Example:
-```
-        ANDROID: fix android-specific bug in foobar.c
-
-        This is the detailed description of the important fix
-
-        Fixes: 1234abcd2468 ("foobar: add cool feature")
-        Change-Id: I4caaaa566ea080fa148c5e768bb1a0b6f7201c01
-        Signed-off-by: Joe Smith <joe.smith@foo.org>
-```
-
-- If the patch is a new feature
-    - tag the patch subject with `ANDROID:`
-    - add a `Bug:` tag with the Android bug (required for android-specific features)
-
+## Credits & License
+- Licensed under the GNU General Public License v2.0 (`GPL-2.0`).
+- Upstream kernel base: [`Xiaomi-MT6896-OSS/android_kernel_xiaomi_mt6895`](https://github.com/Xiaomi-MT6896-OSS/android_kernel_xiaomi_mt6895) & XagaForge contributors.
+- NTFS3 driver backport from upstream Linux / Paragon Software.
+- KernelSU LKM ecosystem (`KernelSU` / `KernelSU-Next`).

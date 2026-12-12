@@ -1,0 +1,117 @@
+# Pearl (MT6895 / Cortex-A55 + Cortex-A78) 内核精简配置片段
+# 仅裁剪经 mt6895.dtb、实机模块加载与全量 .ko 符号依赖四重验证确认无用的芯片、总线、Errata 与测试模块。
+
+# --- 1. 非联发科 SoC 平台与外部芯片驱动 ---
+# CONFIG_ARCH_QCOM is not set
+# CONFIG_GKI_HIDDEN_QCOM_CONFIGS is not set
+# CONFIG_QCOM_EBI2 is not set
+# CONFIG_QCOM_GDSC is not set
+# CONFIG_QCOM_SMEM_STATE is not set
+# CONFIG_SERIAL_MSM_GENI_EARLY_CONSOLE is not set
+# CONFIG_ARCH_HISI is not set
+# CONFIG_HISILICON_IRQ_MBIGEN is not set
+# CONFIG_HISI_THERMAL is not set
+# CONFIG_SCSI_UFS_HISI is not set
+# CONFIG_ARCH_SPRD is not set
+# CONFIG_SERIAL_SPRD is not set
+# CONFIG_SERIAL_SPRD_CONSOLE is not set
+# CONFIG_SPRD_TIMER is not set
+# CONFIG_ARCH_SUNXI is not set
+# CONFIG_PINCTRL_SUNXI is not set
+# CONFIG_SUNXI_SRAM is not set
+# CONFIG_RESET_SUNXI is not set
+# CONFIG_SERIAL_SAMSUNG is not set
+# CONFIG_SERIAL_SAMSUNG_CONSOLE is not set
+# CONFIG_SERIAL_8250_FSL is not set
+# CONFIG_ARM_SMMU is not set
+# CONFIG_ARM_SMMU_V3 is not set
+# 关键保留：mtk_iommu.ko 依赖 alloc_io_pgtable_ops
+CONFIG_IOMMU_IO_PGTABLE_LPAE=y
+
+# --- 2. 非 Cortex-A55 / Cortex-A78 的 CPU Errata（仅保留 1024718 / 1530923 / 3194386） ---
+# CONFIG_ARM64_ERRATUM_819472 is not set
+# CONFIG_ARM64_ERRATUM_824069 is not set
+# CONFIG_ARM64_ERRATUM_826319 is not set
+# CONFIG_ARM64_ERRATUM_827319 is not set
+# CONFIG_ARM64_ERRATUM_832075 is not set
+# CONFIG_ARM64_ERRATUM_834220 is not set
+# CONFIG_ARM64_ERRATUM_843419 is not set
+# CONFIG_ARM64_ERRATUM_845719 is not set
+# CONFIG_ARM64_ERRATUM_858921 is not set
+# CONFIG_ARM64_ERRATUM_1165522 is not set
+# CONFIG_ARM64_ERRATUM_1286807 is not set
+# CONFIG_ARM64_ERRATUM_1319367 is not set
+# CONFIG_ARM64_ERRATUM_1418040 is not set
+# CONFIG_ARM64_ERRATUM_1463225 is not set
+# CONFIG_ARM64_ERRATUM_1508412 is not set
+# CONFIG_ARM64_ERRATUM_1542419 is not set
+# CONFIG_ARM64_ERRATUM_1742098 is not set
+# CONFIG_ARM64_ERRATUM_2051678 is not set
+# CONFIG_ARM64_ERRATUM_2054223 is not set
+# CONFIG_ARM64_ERRATUM_2067961 is not set
+# CONFIG_ARM64_ERRATUM_2454944 is not set
+# CONFIG_ARM64_ERRATUM_2457168 is not set
+# CONFIG_CAVIUM_ERRATUM_22375 is not set
+# CONFIG_CAVIUM_ERRATUM_23154 is not set
+# CONFIG_CAVIUM_ERRATUM_27456 is not set
+# CONFIG_CAVIUM_ERRATUM_30115 is not set
+# CONFIG_CAVIUM_TX2_ERRATUM_219 is not set
+# CONFIG_FSL_ERRATUM_A008585 is not set
+# CONFIG_FUJITSU_ERRATUM_010001 is not set
+# CONFIG_HISILICON_ERRATUM_161010101 is not set
+# CONFIG_HISILICON_ERRATUM_161600802 is not set
+# CONFIG_QCOM_FALKOR_ERRATUM_1003 is not set
+# CONFIG_QCOM_FALKOR_ERRATUM_1009 is not set
+# CONFIG_QCOM_FALKOR_ERRATUM_E1041 is not set
+# CONFIG_QCOM_QDF2400_ERRATUM_0065 is not set
+
+# --- 3. 手机无硬件的总线、协议与虚拟化子系统 ---
+# CONFIG_PCI is not set
+# CONFIG_CAN is not set
+# CONFIG_IEEE802154 is not set
+# CONFIG_6LOWPAN is not set
+# CONFIG_TIPC is not set
+# CONFIG_L2TP is not set
+# CONFIG_PPTP is not set
+# CONFIG_KVM is not set
+# CONFIG_VHOST_MENU is not set
+# CONFIG_VIRTIO_FS is not set
+# CONFIG_VSOCKETS is not set
+# CONFIG_GKI_HIDDEN_HYPERVISOR_CONFIGS is not set
+# CONFIG_GKI_HIDDEN_VIRTUAL_CONFIGS is not set
+# 关键保留：联发科 GenieZone TEE (gz_virtio_mod.ko / gz_ipc_mod.ko) 依赖 VIRTIO
+CONFIG_VIRTIO=y
+
+# 关闭全部 PC/服务器有线网卡厂商菜单（保留 USB 网卡 asix / ax88179_178a 与 PHYLINK）
+# CONFIG_ETHERNET is not set
+CONFIG_GKI_HIDDEN_ETHERNET_CONFIGS=y
+
+# --- 4. 无硬件 MTE 的 KASAN 硬件标签与臃肿调试信息 ---
+# CONFIG_KASAN is not set
+# CONFIG_KASAN_HW_TAGS is not set
+# CONFIG_DEBUG_INFO is not set
+# CONFIG_PAGE_OWNER is not set
+# CONFIG_ANDROID_DEBUG_SYMBOLS is not set
+
+# --- 5. 联发科异构老芯片与 FPGA 测试孤儿模块 ---
+# CONFIG_MFD_MT6397=m 需保留（scp_dvfs.c 编译期无条件使用其头文件中的 struct pmic_main_chip，且不会进入 boot/vendor_boot）
+# CONFIG_RTC_DRV_MT6397 is not set
+# CONFIG_TCPC_MT6360 is not set
+# CONFIG_CHARGER_MT6360 is not set
+# CONFIG_LEDS_MT6360 is not set
+# CONFIG_MEDIATEK_MT6360_AUXADC is not set
+# CONFIG_BATTERY_MT6359P is not set
+# CONFIG_SND_SOC_MT6359P_ACCDET is not set
+# CONFIG_MTK_ADSP_V1 is not set
+# CONFIG_MTK_CAMERA_MFB_ISP6S is not set
+# CONFIG_MTK_CAMERA_WPE_ISP6S is not set
+# CONFIG_MTK_CAMERA_DPE_ISP6S is not set
+# CONFIG_MTK_CAMERA_RSC_ISP6S is not set
+# CONFIG_MTK_CAMERA_FD_ISP6S is not set
+# CONFIG_MTK_CAMERA_DIP_ISP6S is not set
+# CONFIG_MTK_CAMERA_DUAL_DIP_ISP6S is not set
+# CONFIG_MTK_DVFSRC_MET_MT6873 is not set
+# 关键保留：原厂 vendor_boot 第一阶段 ramdisk 包含 iommu_test.ko 与 mtk-mmc-dbg.ko
+# CONFIG_PHY_MTK_FPGAPHY is not set
+# CONFIG_NFC_ST21NFC is not set
+# CONFIG_NFC_ST54_SPI is not set
