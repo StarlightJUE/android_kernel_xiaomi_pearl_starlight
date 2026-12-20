@@ -23,7 +23,16 @@ Audited against `mt6895.dtb`, live device modules, `vendor_boot` first-stage ram
 - Removes unused buses/protocols (`PCI`, `CAN`, `IEEE802154`, `6LOWPAN`, `TIPC`, `L2TP`, `PPTP`, `KVM`, `VHOST_MENU`, `VSOCKETS`, `NET_VENDOR_*`) while preserving `VIRTIO` (used by MediaTek GenieZone TEE `gz_virtio_mod.ko`) and `PHYLINK` (USB Ethernet adapters `asix` / `ax88179_178a`).
 - Disables `KASAN`, `KASAN_HW_TAGS`, `DEBUG_INFO`, `PAGE_OWNER`, and `ANDROID_DEBUG_SYMBOLS` alongside orphan legacy MTK chip/FPGA modules (`adsp-v1`, ISP5/ISP6s camera, `mt6359p`, `rtc-mt6397`, `tcpc_mt6360`, `st21nfc`, `st54spi`, `phy-mtk-fpgaphy`), while retaining `CONFIG_MFD_MT6397` (required at compile time by `scp_dvfs.c`) and first-stage ramdisk modules (`iommu_test.ko`, `mtk-mmc-dbg.ko`).
 
-### 3. Additional Features & Fixes
+### 3. Built-in Full nftables Support (`arch/arm64/configs/vendor/starlight/net_nftables.fragment`)
+Enables **47 built-in (`=y`)** netfilter/nftables options covering full routing, firewalling, and transparent proxy stacks without external modules:
+- **Table families**: `inet`, `ipv4`, `ipv6`, `arp`, `netdev`, and `bridge` (`NF_TABLES`, `NF_TABLES_INET`, `NF_TABLES_IPV4`, `NF_TABLES_IPV6`, `NF_TABLES_ARP`, `NF_TABLES_NETDEV`, `NF_TABLES_BRIDGE`).
+- **Transparent proxy & firewall expressions**: `TPROXY`, `SOCKET`, `REDIRECT` (`NFT_REDIR`), `MASQ`, `NAT`, `CT`, `COUNTER`, `REJECT` (`NFT_REJECT`, `NFT_REJECT_INET`, `NFT_REJECT_IPV4`, `NFT_REJECT_IPV6`), `LIMIT`, `CONNLIMIT`, `QUOTA`, `QUEUE`, `LOG`, `TUNNEL`, `OBJREF`, `HASH`, `NUMGEN`, `FIB` (`NFT_FIB`, `NFT_FIB_IPV4`, `NFT_FIB_IPV6`, `NFT_FIB_INET`, `NFT_FIB_NETDEV`), `XFRM`, `OSF`, and `SYNPROXY`.
+- **`iptables-nft` compatibility**: `NFT_COMPAT`.
+- **Flow table offload, packet dup/fwd, bridge & conntrack netlink glue**: `NF_FLOW_TABLE`, `NF_FLOW_TABLE_INET`, `NFT_FLOW_OFFLOAD`, `NF_DUP_NETDEV`, `NFT_DUP_NETDEV`, `NFT_FWD_NETDEV`, `NFT_DUP_IPV4`, `NFT_DUP_IPV6`, `NFT_BRIDGE_META`, `NFT_BRIDGE_REJECT`, and `NETFILTER_NETLINK_GLUE_CT`.
+
+> **Critical ABI Note**: Enabling `CONFIG_NF_TABLES` adds `struct netns_nftables nft;` to `struct net` (`include/net/net_namespace.h`), changing the `struct net` ABI across modules (and this kernel disables `MODVERSIONS`/`CFI`/`LTO`). Upgrading from a non-nftables Starlight build requires **synchronized 3-partition flashing via `fastbootd`** (`boot`, `vendor_boot`, and `vendor_dlkm`) plus refreshing out-of-tree/override modules such as `zram.ko` (and `kernelsu.ko` in `boot`).
+
+### 4. Additional Features & Fixes
 - **Built-in Filesystems (`fs_ntfs3_btrfs.fragment`)**: Backported Paragon NTFS3 read-write driver (`fs/ntfs3/`) and Btrfs with POSIX ACL and UTF-8 NLS enabled.
 - **Ashmem Fix (`drivers/staging/android/ashmem.c`)**: Restores the missing `out` label and `mutex_unlock` in `ashmem_mmap`.
 - **Relaxed LKM & Clean Branding (`relaxed.fragment`, `brand_starlight.fragment`)**: Disables `CFI_CLANG`, `LTO_CLANG*`, and `MODVERSIONS` with `CONFIG_LOCALVERSION="-Starlight-Neko-Meow"` (clean `5.10.240-Starlight-Neko-Meow` release string without git SHA suffix), allowing out-of-tree KernelSU LKM and drop-in single-module rebuilds (`zram.ko`).
@@ -37,6 +46,7 @@ Located under `arch/arm64/configs/vendor/starlight/`:
 - `fs_ntfs3_btrfs.fragment`: Enables built-in `NTFS3_FS` (`LZX_XPRESS`, POSIX ACL) and `BTRFS_FS`.
 - `trim_pearl.fragment`: Optional Pearl/MT6895 hardware-verified trimming fragment.
 - `brand_starlight.fragment`: Sets clean `5.10.240-Starlight-Neko-Meow` release string.
+- `net_nftables.fragment`: Enables full built-in (`=y`) nftables support (47 options including `inet`/`ipv4`/`ipv6`/`arp`/`netdev`/`bridge`, `TPROXY`/`SOCKET`/`REDIRECT`/`MASQ`/`NAT`/`CT`, `NFT_COMPAT`, and flow offload).
 
 ---
 
@@ -55,12 +65,14 @@ scripts/kconfig/merge_config.sh -m -O "$OUT" \
   arch/arm64/configs/vendor/pearl.config \
   arch/arm64/configs/vendor/starlight/relaxed.fragment \
   arch/arm64/configs/vendor/starlight/fs_ntfs3_btrfs.fragment \
-  arch/arm64/configs/vendor/starlight/brand_starlight.fragment
+  arch/arm64/configs/vendor/starlight/brand_starlight.fragment \
+  arch/arm64/configs/vendor/starlight/net_nftables.fragment
 # Optional: append arch/arm64/configs/vendor/starlight/trim_pearl.fragment
 
 make -C . O="$OUT" ARCH=arm64 LLVM=1 LLVM_IAS=1 -j"$(nproc)" olddefconfig
-make -C . O="$OUT" ARCH=arm64 LLVM=1 LLVM_IAS=1 -j"$(nproc)" \
+make -C . O="$OUT" ARCH=arm64 LLVM=1 LLVM_IAS=1 LOCALVERSION="" -j"$(nproc)" \
   Image.gz vendor/mediatek/mt6895.dtb modules
+# Passing LOCALVERSION="" avoids a trailing "+" on untagged git trees.
 ```
 
 ### 2. Single-Module Rebuild (e.g. drop-in `zram.ko` update)
@@ -76,6 +88,9 @@ dmesg | grep -i zram
 
 cat /sys/module/zram/parameters/zstd_level
 cat /sys/block/zram0/comp_algorithm
+
+zcat /proc/config.gz | grep NF_TABLES
+nft list ruleset
 ```
 
 ---

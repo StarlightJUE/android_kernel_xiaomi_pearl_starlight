@@ -23,7 +23,16 @@
 - 移除手机无硬件的总线与协议（`PCI`、`CAN`、`IEEE802154`、`6LOWPAN`、`TIPC`、`L2TP`、`PPTP`、`KVM`、`VHOST_MENU`、`VSOCKETS`、`NET_VENDOR_*` 有线网卡菜单），同时精确保留联发科 GenieZone TEE（`gz_virtio_mod.ko`）依赖的 `VIRTIO` 与 USB 网卡（`asix`、`ax88179_178a`）依赖的 `PHYLINK`。
 - 关闭 `KASAN`、`KASAN_HW_TAGS`、`DEBUG_INFO`、`PAGE_OWNER`、`ANDROID_DEBUG_SYMBOLS` 与无关的旧代联发科芯片/FPGA 测试模块（`adsp-v1`、ISP5/ISP6s 相机模块、`mt6359p`、`rtc-mt6397`、`tcpc_mt6360`、`st21nfc`、`st54spi`、`phy-mtk-fpgaphy`），并保留编译期头文件依赖的 `CONFIG_MFD_MT6397`（`scp_dvfs.c` 使用）以及原厂第一阶段 ramdisk 必需的 `iommu_test.ko`、`mtk-mmc-dbg.ko`。
 
-### 3. 其他特性与修复
+### 3. 内置完整 nftables 支持（`arch/arm64/configs/vendor/starlight/net_nftables.fragment`）
+共启用 **47 项内置（`=y`）** `netfilter`/`nftables` 配置，无需额外加载模块即可覆盖完整防火墙、路由与透明代理能力：
+- **表族支持**：`inet`、`ipv4`、`ipv6`、`arp`、`netdev`、`bridge`（`NF_TABLES`、`NF_TABLES_INET`、`NF_TABLES_IPV4`、`NF_TABLES_IPV6`、`NF_TABLES_ARP`、`NF_TABLES_NETDEV`、`NF_TABLES_BRIDGE`）。
+- **透明代理与防火墙表达式**：`TPROXY`、`SOCKET`、`REDIRECT`（`NFT_REDIR`）、`MASQ`、`NAT`、`CT`、`COUNTER`、`REJECT`（`NFT_REJECT`、`NFT_REJECT_INET`、`NFT_REJECT_IPV4`、`NFT_REJECT_IPV6`）、`LIMIT`、`CONNLIMIT`、`QUOTA`、`QUEUE`、`LOG`、`TUNNEL`、`OBJREF`、`HASH`、`NUMGEN`、`FIB`（`NFT_FIB`、`NFT_FIB_IPV4`、`NFT_FIB_IPV6`、`NFT_FIB_INET`、`NFT_FIB_NETDEV`）、`XFRM`、`OSF`、`SYNPROXY`。
+- **`iptables-nft` 兼容层**：`NFT_COMPAT`。
+- **流表卸载、数据包复制/转发、bridge 扩展与 conntrack netlink 胶水层**：`NF_FLOW_TABLE`、`NF_FLOW_TABLE_INET`、`NFT_FLOW_OFFLOAD`、`NF_DUP_NETDEV`、`NFT_DUP_NETDEV`、`NFT_FWD_NETDEV`、`NFT_DUP_IPV4`、`NFT_DUP_IPV6`、`NFT_BRIDGE_META`、`NFT_BRIDGE_REJECT`、`NETFILTER_NETLINK_GLUE_CT`。
+
+> **重要 ABI 提示**：开启 `CONFIG_NF_TABLES` 会在 `include/net/net_namespace.h` 的 `struct net` 中新增 `struct netns_nftables nft;`，改变所有模块的 `struct net` ABI（同时本内核关闭了 `MODVERSIONS`/`CFI`/`LTO`）。因此如果你从非 nftables 的旧版 Starlight 内核升级，必须通过 **`fastbootd` 同步刷写 `boot`、`vendor_boot`、`vendor_dlkm` 三个分区**，并同步刷新 `zram.ko`（以及 `boot` 中的 `kernelsu.ko`）。
+
+### 4. 其他特性与修复
 - **内置文件系统支持（`fs_ntfs3_btrfs.fragment`）**：向后移植 Paragon NTFS3 读写驱动（`fs/ntfs3/`）并内置 Btrfs 文件系统支持（含 POSIX ACL 与 UTF-8 NLS）。
 - **Ashmem 内存映射修复（`drivers/staging/android/ashmem.c`）**：补回 `ashmem_mmap` 中缺失的 `out` 标签与 `mutex_unlock`，避免异常路径死锁。
 - **宽松 LKM 与版本标识定制（`relaxed.fragment`、`brand_starlight.fragment`）**：关闭 `CFI_CLANG`、`LTO_CLANG*`、`MODVERSIONS`，并将内核版本串固定为干净的 `5.10.240-Starlight-Neko-Meow`（不带 git SHA 后缀），完美兼容外部 KernelSU LKM 以及单模块热替换编译（如直接替换 `zram.ko` 而无需重刷整包）。
@@ -37,6 +46,7 @@
 - `fs_ntfs3_btrfs.fragment`：启用内置 `NTFS3_FS`（含 `LZX_XPRESS` 与 POSIX ACL）及 `BTRFS_FS`。
 - `trim_pearl.fragment`：面向 Pearl / MT6895 实机核验过的可选精简配置片段。
 - `brand_starlight.fragment`：设定纯净的 `5.10.240-Starlight-Neko-Meow` 内核版本号。
+- `net_nftables.fragment`：内置启用完整（`=y`）nftables 支持（共 47 项，含 `inet`/`ipv4`/`ipv6`/`arp`/`netdev`/`bridge`、`TPROXY`/`SOCKET`/`REDIRECT`/`MASQ`/`NAT`/`CT`、`NFT_COMPAT` 与流表卸载）。
 
 ---
 
@@ -55,12 +65,14 @@ scripts/kconfig/merge_config.sh -m -O "$OUT" \
   arch/arm64/configs/vendor/pearl.config \
   arch/arm64/configs/vendor/starlight/relaxed.fragment \
   arch/arm64/configs/vendor/starlight/fs_ntfs3_btrfs.fragment \
-  arch/arm64/configs/vendor/starlight/brand_starlight.fragment
+  arch/arm64/configs/vendor/starlight/brand_starlight.fragment \
+  arch/arm64/configs/vendor/starlight/net_nftables.fragment
 # 可选：如果希望精简无用芯片与调试段，可再追加 arch/arm64/configs/vendor/starlight/trim_pearl.fragment
 
 make -C . O="$OUT" ARCH=arm64 LLVM=1 LLVM_IAS=1 -j"$(nproc)" olddefconfig
-make -C . O="$OUT" ARCH=arm64 LLVM=1 LLVM_IAS=1 -j"$(nproc)" \
+make -C . O="$OUT" ARCH=arm64 LLVM=1 LLVM_IAS=1 LOCALVERSION="" -j"$(nproc)" \
   Image.gz vendor/mediatek/mt6895.dtb modules
+# 传入 LOCALVERSION="" 可避免未打 tag 的 Git 树在版本号末尾追加 "+" 后缀。
 ```
 
 ### 2. 单模块增量重编（例如热替换 `zram.ko`）
@@ -76,6 +88,9 @@ dmesg | grep -i zram
 
 cat /sys/module/zram/parameters/zstd_level
 cat /sys/block/zram0/comp_algorithm
+
+zcat /proc/config.gz | grep NF_TABLES
+nft list ruleset
 ```
 
 ---
