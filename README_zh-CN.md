@@ -31,7 +31,7 @@
 - **`iptables-nft` 兼容层**：`NFT_COMPAT`。
 - **流表卸载、数据包复制/转发、bridge 扩展与 conntrack netlink 胶水层**：`NF_FLOW_TABLE`、`NF_FLOW_TABLE_INET`、`NFT_FLOW_OFFLOAD`、`NF_DUP_NETDEV`、`NFT_DUP_NETDEV`、`NFT_FWD_NETDEV`、`NFT_DUP_IPV4`、`NFT_DUP_IPV6`、`NFT_BRIDGE_META`、`NFT_BRIDGE_REJECT`、`NETFILTER_NETLINK_GLUE_CT`。
 
-> **重要 ABI 提示**：开启 `CONFIG_NF_TABLES` 会在 `include/net/net_namespace.h` 的 `struct net` 中新增 `struct netns_nftables nft;`，MGLRU 调整了内存管理结构，且 `lib/zstd` 1.5.2 将导出符号切换为小写 `zstd_*` API（同时本内核关闭了 `MODVERSIONS`/`CFI`/`LTO`）。因此如果你从旧版 Starlight 内核升级，必须通过 **`fastbootd` 同步刷写 `boot`、`vendor_boot`、`vendor_dlkm` 三个分区**，并同步刷新 `zram_native_zstd_starlight_ksu.zip`（`zram.ko`）以及 `boot` 中的 `kernelsu.ko`。
+> **重要 ABI 提示**：开启 `CONFIG_NF_TABLES` 会在 `include/net/net_namespace.h` 的 `struct net` 中新增 `struct netns_nftables nft;`，MGLRU 调整了内存管理结构，且 `lib/zstd` 1.5.2 将导出符号切换为小写 `zstd_*` API（同时本内核关闭了 `MODVERSIONS`/`CFI`/`LTO`）。因此如果你从旧版 Starlight 内核升级，必须通过 **`fastbootd` 同步刷写 `boot`、`vendor_boot`、`vendor_dlkm` 三个分区**，并同步更新 `boot` 中的 `kernelsu.ko`。新版 `zram.ko` 已直接随 `vendor_dlkm` 打包（如果之前安装过旧版 `a_pearl_zram_zstd` KernelSU 模块，请在管理器中卸载，避免其 bind mount 覆盖新版 `zram.ko`）。
 
 ### 4. 多代 LRU（MGLRU）与默认 `fq` 队列调度（`arch/arm64/configs/vendor/starlight/perf_mglru_fq.fragment`）
 - **MGLRU（来源 `android13-5.10-lts` `70bb22b` / Linux `5.10.276`，提交 `cd1f7779a`）**：共改动 32 个文件，完整保留 `mm/vmscan.c` 中全部 **26** 个 `trace_android_vh_*` 厂商钩子。64 位 `page->flags` 位宽核验：`NR_PAGEFLAGS=29`、`LRU_GEN_WIDTH=3`、`__LRU_REFS_WIDTH=2`，仍剩余 **28 个空闲位**。
