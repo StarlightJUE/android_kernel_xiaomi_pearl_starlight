@@ -8,12 +8,13 @@ Custom Linux `5.10.240` kernel tree for **Redmi Note 12T Pro (`pearl`)** (MediaT
 
 ## Key Customizations
 
-### 1. Native `PAGE_SIZE`-Tuned Zstd Backend for ZRAM (`drivers/block/zram/zcomp.{h,c}`)
-- Bypasses the legacy `crypto/zstd` wrapper (which ignores input size and allocates ~1.25 MB compression workspace per CPU core with a 1 MB / `windowLog=20` window at `level=3`), mirroring the Linux 6.10+ `backend_zstd` approach directly via `lib/zstd`.
-- Calls `ZSTD_getParams(level, PAGE_SIZE, 0)` so `ZSTD_adjustCParams()` shrinks `windowLog`, `hashLog`, and `chainLog` to a 4 KB window (`12`), reducing per-CPU compression workspace by **~96%**:
+### 1. Upgraded `lib/zstd` 1.5.2 & Native `PAGE_SIZE`-Tuned Zstd Backend (`drivers/block/zram/zcomp.{h,c}`)
+- Upgrades in-tree `lib/zstd` from legacy 1.3.x to **1.5.2** (from Linux `v6.6.80`, commit `38f0bec45`), adding `CONFIG_ZSTD_COMMON` (`select XXHASH`) in `lib/Kconfig` and adapting all 9 kernel callers to the lowercase 1.5.2 API (`drivers/block/zram/zcomp.c`, `fs/incfs/data_mgmt.{h,c}`, `crypto/zstd.c`, `fs/btrfs/zstd.c`, `fs/f2fs/compress.c`, `fs/f2fs/super.c`, `fs/pstore/platform.c`, `fs/squashfs/zstd_wrapper.c`, and `lib/decompress_unzstd.c`).
+- Bypasses the legacy `crypto/zstd` wrapper (which ignores input size and allocates ~1.25 MB compression workspace per CPU core with a 1 MB / `windowLog=20` window at `level=3`), mirroring the Linux 6.10+ `backend_zstd` approach directly via `lib/zstd` 1.5.2 (`zstd_get_params`, `zstd_cctx_workspace_bound`, `zstd_init_cctx`, `zstd_compress_cctx`, `zstd_dctx_workspace_bound`, `zstd_init_dctx`, `zstd_decompress_dctx`, `zstd_is_error`, `zstd_max_clevel`).
+- Calls `zstd_get_params(level, PAGE_SIZE, 0)` so window/hash/chain logs shrink to a 4 KB window (`12`), reducing per-CPU compression workspace by **~96%**:
   - Default `zstd_level=3` (`ZSTD_dfast`): ~51 KB compression workspace + ~140 KB decompression workspace per stream (fits inside L1d / L2 cache instead of thrashing L2).
   - Optional `zstd_level=1` (`ZSTD_fast`): ~35 KB compression workspace per stream.
-- Uses `kvzalloc()` / `kvfree()` for stream workspaces and locks `ZSTD_parameters` into each `struct zcomp_zstd_ctx` at stream creation.
+- Uses `kvzalloc()` / `kvfree()` for stream workspaces and locks `struct zstd_parameters` into each `struct zcomp_zstd_ctx` at stream creation.
 - Exposes runtime/module parameter `zram.zstd_level` (`1–22`, default `3`, sysfs `0644` at `/sys/module/zram/parameters/zstd_level`).
 
 ### 2. Hardware-Audited Kernel Trimming (`arch/arm64/configs/vendor/starlight/trim_pearl.fragment`)
@@ -30,9 +31,14 @@ Enables **47 built-in (`=y`)** netfilter/nftables options covering full routing,
 - **`iptables-nft` compatibility**: `NFT_COMPAT`.
 - **Flow table offload, packet dup/fwd, bridge & conntrack netlink glue**: `NF_FLOW_TABLE`, `NF_FLOW_TABLE_INET`, `NFT_FLOW_OFFLOAD`, `NF_DUP_NETDEV`, `NFT_DUP_NETDEV`, `NFT_FWD_NETDEV`, `NFT_DUP_IPV4`, `NFT_DUP_IPV6`, `NFT_BRIDGE_META`, `NFT_BRIDGE_REJECT`, and `NETFILTER_NETLINK_GLUE_CT`.
 
-> **Critical ABI Note**: Enabling `CONFIG_NF_TABLES` adds `struct netns_nftables nft;` to `struct net` (`include/net/net_namespace.h`), changing the `struct net` ABI across modules (and this kernel disables `MODVERSIONS`/`CFI`/`LTO`). Upgrading from a non-nftables Starlight build requires **synchronized 3-partition flashing via `fastbootd`** (`boot`, `vendor_boot`, and `vendor_dlkm`) plus refreshing out-of-tree/override modules such as `zram.ko` (and `kernelsu.ko` in `boot`).
+> **Critical ABI Note**: Enabling `CONFIG_NF_TABLES` adds `struct netns_nftables nft;` to `struct net` (`include/net/net_namespace.h`), MGLRU changes memory-management structures, and `lib/zstd` 1.5.2 switches exported symbols to lowercase `zstd_*` (and this kernel disables `MODVERSIONS`/`CFI`/`LTO`). Upgrading from an older Starlight build requires **synchronized 3-partition flashing via `fastbootd`** (`boot`, `vendor_boot`, and `vendor_dlkm`) plus refreshing `zram_native_zstd_starlight_ksu.zip` (`zram.ko`) and `kernelsu.ko` in `boot`.
 
-### 4. Additional Features & Fixes
+### 4. Multi-Gen LRU (MGLRU) & Default `fq` Qdisc (`arch/arm64/configs/vendor/starlight/perf_mglru_fq.fragment`)
+- **MGLRU (`android13-5.10-lts` `70bb22b`, Linux `5.10.276`, commit `cd1f7779a`)**: Backports full Multi-Gen LRU across 32 files while preserving all **26** `trace_android_vh_*` vendor hooks in `mm/vmscan.c`. Verified `page->flags` layout: `NR_PAGEFLAGS=29`, `LRU_GEN_WIDTH=3`, `__LRU_REFS_WIDTH=2` (28 spare bits remaining on 64-bit ARM64).
+- **Default config**: `CONFIG_LRU_GEN=y`, `CONFIG_LRU_GEN_ENABLED=y`, `# CONFIG_LRU_GEN_STATS is not set`.
+- **Fair Queue (`fq`) default qdisc for built-in BBRv3**: `CONFIG_NET_SCH_DEFAULT=y`, `CONFIG_DEFAULT_FQ=y`, `CONFIG_DEFAULT_NET_SCH="fq"` (`CONFIG_NET_SCH_FQ=y`), paired with built-in `CONFIG_TCP_CONG_BBR=y` and `CONFIG_DEFAULT_TCP_CONG="bbr"`.
+
+### 5. Additional Features & Fixes
 - **Built-in Filesystems (`fs_ntfs3_btrfs.fragment`)**: Backported Paragon NTFS3 read-write driver (`fs/ntfs3/`) and Btrfs with POSIX ACL and UTF-8 NLS enabled.
 - **Ashmem Fix (`drivers/staging/android/ashmem.c`)**: Restores the missing `out` label and `mutex_unlock` in `ashmem_mmap`.
 - **Relaxed LKM & Clean Branding (`relaxed.fragment`, `brand_starlight.fragment`)**: Disables `CFI_CLANG`, `LTO_CLANG*`, and `MODVERSIONS` with `CONFIG_LOCALVERSION="-Starlight-Neko-Meow"` (clean `5.10.240-Starlight-Neko-Meow` release string without git SHA suffix), allowing out-of-tree KernelSU LKM and drop-in single-module rebuilds (`zram.ko`).
@@ -47,6 +53,7 @@ Located under `arch/arm64/configs/vendor/starlight/`:
 - `trim_pearl.fragment`: Optional Pearl/MT6895 hardware-verified trimming fragment.
 - `brand_starlight.fragment`: Sets clean `5.10.240-Starlight-Neko-Meow` release string.
 - `net_nftables.fragment`: Enables full built-in (`=y`) nftables support (47 options including `inet`/`ipv4`/`ipv6`/`arp`/`netdev`/`bridge`, `TPROXY`/`SOCKET`/`REDIRECT`/`MASQ`/`NAT`/`CT`, `NFT_COMPAT`, and flow offload).
+- `perf_mglru_fq.fragment`: Enables MGLRU by default (`CONFIG_LRU_GEN=y`, `CONFIG_LRU_GEN_ENABLED=y`, `# CONFIG_LRU_GEN_STATS is not set`) and sets `fq` as the default packet scheduler (`CONFIG_NET_SCH_DEFAULT=y`, `CONFIG_DEFAULT_FQ=y`, `CONFIG_DEFAULT_NET_SCH="fq"`) for built-in BBRv3.
 
 ---
 
@@ -66,7 +73,8 @@ scripts/kconfig/merge_config.sh -m -O "$OUT" \
   arch/arm64/configs/vendor/starlight/relaxed.fragment \
   arch/arm64/configs/vendor/starlight/fs_ntfs3_btrfs.fragment \
   arch/arm64/configs/vendor/starlight/brand_starlight.fragment \
-  arch/arm64/configs/vendor/starlight/net_nftables.fragment
+  arch/arm64/configs/vendor/starlight/net_nftables.fragment \
+  arch/arm64/configs/vendor/starlight/perf_mglru_fq.fragment
 # Optional: append arch/arm64/configs/vendor/starlight/trim_pearl.fragment
 
 make -C . O="$OUT" ARCH=arm64 LLVM=1 LLVM_IAS=1 -j"$(nproc)" olddefconfig
@@ -91,6 +99,9 @@ cat /sys/block/zram0/comp_algorithm
 
 zcat /proc/config.gz | grep NF_TABLES
 nft list ruleset
+
+cat /sys/kernel/mm/lru_gen/enabled
+sysctl net.ipv4.tcp_congestion_control net.core.default_qdisc
 ```
 
 ---
