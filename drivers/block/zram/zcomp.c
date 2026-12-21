@@ -27,11 +27,11 @@ MODULE_PARM_DESC(zstd_level,
 		 "Default Zstd compression level for zram native backend (1-22, default: 3)");
 
 struct zcomp_zstd_ctx {
-	ZSTD_CCtx *cctx;
-	ZSTD_DCtx *dctx;
+	zstd_cctx *cctx;
+	zstd_dctx *dctx;
 	void *cwksp;
 	void *dwksp;
-	ZSTD_parameters params;
+	zstd_parameters params;
 };
 
 static void zcomp_zstd_ctx_free(struct zcomp_zstd_ctx *zctx)
@@ -54,21 +54,21 @@ static struct zcomp_zstd_ctx *zcomp_zstd_ctx_alloc(int level)
 		return NULL;
 
 	/* Fix srcSize to PAGE_SIZE so zstd shrinks window/hash/chain tables cleanly. */
-	zctx->params = ZSTD_getParams(level, PAGE_SIZE, 0);
-	cwksp_size = ZSTD_CCtxWorkspaceBound(zctx->params.cParams);
-	dwksp_size = ZSTD_DCtxWorkspaceBound();
+	zctx->params = zstd_get_params(level, PAGE_SIZE);
+	cwksp_size = zstd_cctx_workspace_bound(&zctx->params.cParams);
+	dwksp_size = zstd_dctx_workspace_bound();
 
 	zctx->cwksp = kvzalloc(cwksp_size, GFP_KERNEL);
 	if (!zctx->cwksp)
 		goto err;
-	zctx->cctx = ZSTD_initCCtx(zctx->cwksp, cwksp_size);
+	zctx->cctx = zstd_init_cctx(zctx->cwksp, cwksp_size);
 	if (!zctx->cctx)
 		goto err;
 
 	zctx->dwksp = kvzalloc(dwksp_size, GFP_KERNEL);
 	if (!zctx->dwksp)
 		goto err;
-	zctx->dctx = ZSTD_initDCtx(zctx->dwksp, dwksp_size);
+	zctx->dctx = zstd_init_dctx(zctx->dwksp, dwksp_size);
 	if (!zctx->dctx)
 		goto err;
 
@@ -84,9 +84,9 @@ static int zcomp_zstd_compress(struct zcomp_zstd_ctx *zctx,
 {
 	size_t out_len;
 
-	out_len = ZSTD_compressCCtx(zctx->cctx, dst, *dst_len,
-				    src, PAGE_SIZE, zctx->params);
-	if (ZSTD_isError(out_len))
+	out_len = zstd_compress_cctx(zctx->cctx, dst, *dst_len,
+				     src, PAGE_SIZE, &zctx->params);
+	if (zstd_is_error(out_len))
 		return -EINVAL;
 	*dst_len = out_len;
 	return 0;
@@ -98,8 +98,8 @@ static int zcomp_zstd_decompress(struct zcomp_zstd_ctx *zctx,
 {
 	size_t out_len;
 
-	out_len = ZSTD_decompressDCtx(zctx->dctx, dst, PAGE_SIZE, src, src_len);
-	if (ZSTD_isError(out_len) || out_len != PAGE_SIZE)
+	out_len = zstd_decompress_dctx(zctx->dctx, dst, PAGE_SIZE, src, src_len);
+	if (zstd_is_error(out_len) || out_len != PAGE_SIZE)
 		return -EINVAL;
 	return 0;
 }
@@ -352,7 +352,7 @@ struct zcomp *zcomp_create(const char *compress)
 	if (!strcmp(compress, "zstd")) {
 		comp->use_native_zstd = true;
 		comp->zstd_level = clamp_t(int, READ_ONCE(zstd_level),
-					   1, ZSTD_maxCLevel());
+					   1, zstd_max_clevel());
 	}
 #endif
 	error = zcomp_init(comp);
@@ -362,13 +362,13 @@ struct zcomp *zcomp_create(const char *compress)
 	}
 #if IS_ENABLED(CONFIG_ZSTD_COMPRESS) && IS_ENABLED(CONFIG_ZSTD_DECOMPRESS)
 	if (comp->use_native_zstd) {
-		const ZSTD_parameters params =
-			ZSTD_getParams(comp->zstd_level, PAGE_SIZE, 0);
+		const zstd_parameters params =
+			zstd_get_params(comp->zstd_level, PAGE_SIZE);
 
 		pr_info("zram: using native zstd backend (level=%d, cwksp=%zu B, dwksp=%zu B)\n",
 			comp->zstd_level,
-			ZSTD_CCtxWorkspaceBound(params.cParams),
-			ZSTD_DCtxWorkspaceBound());
+			zstd_cctx_workspace_bound(&params.cParams),
+			zstd_dctx_workspace_bound());
 	}
 #endif
 	return comp;
