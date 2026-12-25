@@ -49,7 +49,27 @@ Enables **47 built-in (`=y`)** netfilter/nftables options covering full routing,
   - `passthrough.c`, `Kconfig`, `Makefile`, `acl.c`, `dax.c`, and `xattr.c` were already byte-identical to `android13-5.10-lts` `70bb22b`.
 - **Android 5.10 FUSE Passthrough note**: `CONFIG_FUSE_PASSTHROUGH` does **not** exist in Android 5.10 Kconfig (that option was introduced in Linux 6.9+). When `CONFIG_FUSE_FS=y`, `fs/fuse/passthrough.c` is unconditionally compiled into `fuse-y`, and `fs/fuse/inode.c` advertises `FUSE_PASSTHROUGH` by default (userspace toggle: `getprop persist.sys.fuse.passthrough.enable`).
 
-### 6. Additional Features & Fixes
+### 6. Security Hardening, Containers, CAKE, SquashFS & ZRAM Multi-Comp (`arch/arm64/configs/vendor/starlight/hardening_container_zram.fragment`)
+- **`io_uring` sysctl controls (backported from Linux 6.6)**: Keeps `CONFIG_IO_URING=y` while adding `kernel.io_uring_disabled` (default **`2`** = globally disabled, writable `0..2` by root via `proc_dointvec_minmax`) and `kernel.io_uring_group` (default **`-1`**, range `-1..INT_MAX`).
+- **Hardening defaults**: `CONFIG_BPF_UNPRIV_DEFAULT_OFF=y` (`kernel.unprivileged_bpf_disabled=2`) and `CONFIG_SECURITY_YAMA=y` (`kernel.yama.ptrace_scope=1`).
+- **Native Linux containers (without `USER_NS`)**: Enables `SYSVIPC`, `POSIX_MQUEUE`, `PID_NS`, `IPC_NS`, `CGROUP_PIDS`, `CGROUP_DEVICE`, `CFS_BANDWIDTH`, `BRIDGE_NETFILTER`, `MACVLAN`, and `IPVLAN`. Explicitly keeps `USER_NS`, `KVM`, `MPTCP`, and `VSOCKETS` disabled.
+- **Networking & SquashFS**: Enables `CONFIG_NET_SCH_CAKE=y` (available on demand; default qdisc remains `fq` + BBRv3) and built-in `CONFIG_SQUASHFS=y` with `ZSTD`, `LZ4`, and `XZ`.
+- **ZRAM Writeback, Memory Tracking & `CONFIG_ZRAM_MULTI_COMP` (backported from Linux `v6.6.80`)**:
+  - Adds `/sys/block/zramX/recomp_algorithm` (RW, `algo=<name> [priority=<1..3>]`) and `/sys/block/zramX/recompress` (WO, `type=idle|huge|huge_idle [threshold=<bytes>] [algo=<name>] [priority=<1..3>]`), alongside `writeback` / `writeback_limit` / `writeback_limit_enable`.
+  - Both primary and secondary/recompression `"zstd"` streams route through the native `PAGE_SIZE` `lib/zstd` 1.5.2 backend (`zram.zstd_level`, `1–22`, default `3`, `0644`).
+  - `mm_stat` adds column 9 (`huge_pages_since`, aligned with v6.6.80; cols 1–8 unchanged); `debugfs block_state` adds `r` (recompressed) and `n` (`ZRAM_RECOMP_SKIP`).
+  - Example (`lz4` primary + `zstd` idle recompression):
+    ```sh
+    swapoff /dev/block/zram0 && echo 1 > /sys/block/zram0/reset
+    echo lz4 > /sys/block/zram0/comp_algorithm
+    echo "algo=zstd priority=1" > /sys/block/zram0/recomp_algorithm
+    echo 4G > /sys/block/zram0/disksize
+    mkswap /dev/block/zram0 && swapon /dev/block/zram0
+    echo all > /sys/block/zram0/idle
+    echo "type=idle algo=zstd priority=1" > /sys/block/zram0/recompress
+    ```
+
+### 7. Additional Features & Fixes
 - **Built-in Filesystems (`fs_ntfs3_btrfs.fragment`)**: Backported Paragon NTFS3 read-write driver (`fs/ntfs3/`) and Btrfs with POSIX ACL and UTF-8 NLS enabled.
 - **Ashmem Fix (`drivers/staging/android/ashmem.c`)**: Restores the missing `out` label and `mutex_unlock` in `ashmem_mmap`.
 - **Relaxed LKM & Clean Branding (`relaxed.fragment`, `brand_starlight.fragment`)**: Disables `CFI_CLANG`, `LTO_CLANG*`, and `MODVERSIONS` with `CONFIG_LOCALVERSION="-Starlight-Neko-Meow"` (clean `5.10.276-Starlight-Neko-Meow` release string without git SHA suffix), allowing out-of-tree KernelSU LKM and drop-in single-module rebuilds (`zram.ko`).
@@ -65,6 +85,7 @@ Located under `arch/arm64/configs/vendor/starlight/`:
 - `brand_starlight.fragment`: Sets clean `5.10.276-Starlight-Neko-Meow` release string.
 - `net_nftables.fragment`: Enables full built-in (`=y`) nftables support (47 options including `inet`/`ipv4`/`ipv6`/`arp`/`netdev`/`bridge`, `TPROXY`/`SOCKET`/`REDIRECT`/`MASQ`/`NAT`/`CT`, `NFT_COMPAT`, and flow offload).
 - `perf_mglru_fq.fragment`: Enables MGLRU by default (`CONFIG_LRU_GEN=y`, `CONFIG_LRU_GEN_ENABLED=y`, `# CONFIG_LRU_GEN_STATS is not set`) and sets `fq` as the default packet scheduler (`CONFIG_NET_SCH_DEFAULT=y`, `CONFIG_DEFAULT_FQ=y`, `CONFIG_DEFAULT_NET_SCH="fq"`) for built-in BBRv3.
+- `hardening_container_zram.fragment`: Enables `BPF_UNPRIV_DEFAULT_OFF`, `SECURITY_YAMA`, native containers without `USER_NS` (keeps `USER_NS`/`KVM`/`MPTCP`/`VSOCKETS` off), `NET_SCH_CAKE`, built-in `SQUASHFS` (`ZSTD`/`LZ4`/`XZ`), and `ZRAM_WRITEBACK`/`ZRAM_MEMORY_TRACKING`/`ZRAM_MULTI_COMP`.
 
 ---
 
@@ -85,7 +106,8 @@ scripts/kconfig/merge_config.sh -m -O "$OUT" \
   arch/arm64/configs/vendor/starlight/fs_ntfs3_btrfs.fragment \
   arch/arm64/configs/vendor/starlight/brand_starlight.fragment \
   arch/arm64/configs/vendor/starlight/net_nftables.fragment \
-  arch/arm64/configs/vendor/starlight/perf_mglru_fq.fragment
+  arch/arm64/configs/vendor/starlight/perf_mglru_fq.fragment \
+  arch/arm64/configs/vendor/starlight/hardening_container_zram.fragment
 # Optional: append arch/arm64/configs/vendor/starlight/trim_pearl.fragment
 
 make -C . O="$OUT" ARCH=arm64 LLVM=1 LLVM_IAS=1 -j"$(nproc)" olddefconfig
@@ -112,18 +134,20 @@ zcat /proc/config.gz | grep NF_TABLES
 nft list ruleset
 
 cat /sys/kernel/mm/lru_gen/enabled
-sysctl net.ipv4.tcp_congestion_control net.core.default_qdisc
+sysctl net.ipv4.tcp_congestion_control net.core.default_qdisc \
+  kernel.io_uring_disabled kernel.io_uring_group \
+  kernel.unprivileged_bpf_disabled kernel.yama.ptrace_scope
 getprop persist.sys.fuse.passthrough.enable
 ```
 
-### 4. Latest Build Artifact Summary (`5.10.276-Starlight-Neko-Meow`)
-- **Modules**: `409` stripped in-tree `.ko` modules (`vermagic=5.10.276-Starlight-Neko-Meow SMP preempt mod_unload aarch64`); `vendor_boot` replaces `181` first-stage `.ko`s (+ `mt6895.dtb`, `327,280` B); `vendor_dlkm` stages `409` `.ko`s + 4 metadata files (`modules.load`: `175` entries, `0` missing; `e2fsck -fn`: `431/17408 files (1.2% non-contiguous), 14315/17408 blocks`).
-- **`Image.gz`**: `15,234,117` B (`sha256=09b0485e434fa92a0d45d11ed05580c5a06024b90797fe1c43a91aae19302935`)
-- **`boot_pearl_starlight_clean.img`**: `18,128,896` B (`sha256=acb662c3c7ef90e22aad0f9f7850b72faebe5248cfd4702ca63318db03f3e500`)
-- **`boot_pearl_starlight_ksu_lkm.img`**: `18,608,128` B (`sha256=e0a1f06b3ea95d53c7b6224bc9f6f557b96ba440dc6c393bc853f6ab2e4e2739`; `kernelsu.ko` `v3.3.2` / `fdd2012b` / `KSU_VERSION=32767`, `330,176` B, `sha256=c96bbf5f2d87de7f251b8de13b58c546573386a92d13e001c0c886135cc6578b`)
-- **`vendor_boot_pearl_starlight.img`**: `27,525,120` B (`sha256=fe11258c7c7573046d1ad30dce3cbd013757ca78b8ee08d91c7b02e70d042fba`)
-- **`vendor_dlkm_pearl_starlight.img`**: `71,303,168` B / `68 MiB` ext4 (`sha256=f346e3d157f2a13cb13df733e0d470703edd3077f3b1e074544cf3a81634a881`; `zram.ko` `49,400` B, `sha256=6a4135a75d8216c04f7c63de009a77d05801dadc32674bf25a8ce50d6f9568ce`)
-- **`pearl_modules_starlight_ksu.zip`**: `15,405,754` B (`sha256=5b8a51dceddbf58e15160c25153adf811a0e2cd1e216c4c608f437df48ee4fc7`)
+### 4. Latest Build Artifact Summary (`5.10.276-Starlight-Neko-Meow`, 6 fragments)
+- **Modules**: `409` stripped in-tree `.ko` modules (`vermagic=5.10.276-Starlight-Neko-Meow SMP preempt mod_unload aarch64`); `vendor_boot` replaces `181` first-stage `.ko`s (+ `mt6895.dtb`, `327,280` B); `vendor_dlkm` stages `409` `.ko`s + 4 metadata files (`modules.load`: `175` entries, `0` missing; `e2fsck -fn`: `431/17408 files (1.2% non-contiguous), 14321/17408 blocks`).
+- **`Image.gz`**: `15,350,577` B (`sha256=d8ef530aaab9c2eab19a21843568fb5ae19dc04b21fd1eb0e0b95a707a41449c`)
+- **`boot_pearl_starlight_clean.img`**: `18,243,584` B (`sha256=6a637ee7ad8aff836c3bc7c26605d6e7a6e11a1d6d44e9c930fd8701b96d9b99`)
+- **`boot_pearl_starlight_ksu_lkm.img`**: `18,722,816` B (`sha256=dee2cb0e1922d83398a2b01db5993861618134ce429cc6c1fce68c7c1d9d9abe`; `kernelsu.ko` `v3.3.2` / `fdd2012b` / `KSU_VERSION=32767`, `330,176` B, `sha256=2cf04a08520cf4373191a90ce3a6f289624b0182374b7165d295bb773cf8520d`)
+- **`vendor_boot_pearl_starlight.img`**: `27,541,504` B (`sha256=4167970a006a7ba58a6edec769a505f81d02ca579e7fb58e8246fc9f0934e9bb`)
+- **`vendor_dlkm_pearl_starlight.img`**: `71,303,168` B / `68 MiB` ext4 (`sha256=bcff5ca3fef57b8f40c4d679cd700654884a6f839eed0b1951abb8afc77f232b`; `zram.ko` `76,416` B, `sha256=a882c401bc9631d7fc35fef5758add688d779fa589845817785531db1a66ac4c`)
+- **`pearl_modules_starlight_ksu.zip`**: `15,414,074` B (`sha256=d63dcd9729f39c37bbb1082d52d6b7d19c3b6ce028b776d62e07436081cbbe8c`)
 
 ---
 
