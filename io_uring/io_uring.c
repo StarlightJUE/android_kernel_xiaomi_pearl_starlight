@@ -79,6 +79,8 @@
 #include <linux/pagemap.h>
 #include <linux/io_uring.h>
 #include <linux/tracehook.h>
+#include <linux/capability.h>
+#include <linux/cred.h>
 
 #define CREATE_TRACE_POINTS
 #include <trace/events/io_uring.h>
@@ -10348,6 +10350,30 @@ err:
 	return ret;
 }
 
+int sysctl_io_uring_disabled __read_mostly = 2;
+int sysctl_io_uring_group __read_mostly = -1;
+
+static __cold bool io_uring_allowed(void)
+{
+	int disabled = READ_ONCE(sysctl_io_uring_disabled);
+	int group;
+
+	if (!disabled)
+		return true;
+	if (disabled == 1) {
+		if (capable(CAP_SYS_ADMIN))
+			return true;
+		group = READ_ONCE(sysctl_io_uring_group);
+		if (group != -1) {
+			kgid_t io_uring_gid = make_kgid(current_user_ns(), group);
+
+			if (gid_valid(io_uring_gid) && in_group_p(io_uring_gid))
+				return true;
+		}
+	}
+	return false;
+}
+
 /*
  * Sets up an aio uring context, and returns the fd. Applications asks for a
  * ring size, we return the actual sq/cq ring sizes (among other things) in the
@@ -10357,6 +10383,9 @@ static long io_uring_setup(u32 entries, struct io_uring_params __user *params)
 {
 	struct io_uring_params p;
 	int i;
+
+	if (!io_uring_allowed())
+		return -EPERM;
 
 	if (copy_from_user(&p, params, sizeof(p)))
 		return -EFAULT;

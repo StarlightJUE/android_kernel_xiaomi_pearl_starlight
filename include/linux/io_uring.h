@@ -68,6 +68,9 @@ struct io_uring_task {
 
 
 #if defined(CONFIG_IO_URING)
+extern int sysctl_io_uring_disabled;
+extern int sysctl_io_uring_group;
+
 void __io_uring_cancel(bool cancel_all);
 void __io_uring_free(struct task_struct *tsk);
 bool io_is_uring_fops(struct file *file);
