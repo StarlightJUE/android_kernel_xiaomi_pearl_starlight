@@ -168,17 +168,14 @@ static const struct dentry_operations tid_fd_dentry_operations = {
 	.d_delete	= pid_delete_dentry,
 };
 
-static int proc_fd_link(struct dentry *dentry, struct path *path)
+static int proc_fd_link(struct dentry *dentry, struct path *path,
+			struct task_struct *task)
 {
 	struct files_struct *files = NULL;
-	struct task_struct *task;
 	int ret = -ENOENT;
 
-	task = get_proc_task(d_inode(dentry));
-	if (task) {
+	if (task)
 		files = get_files_struct(task);
-		put_task_struct(task);
-	}
 
 	if (files) {
 		unsigned int fd = proc_fd(d_inode(dentry));
@@ -339,7 +336,7 @@ int proc_fd_permission(struct inode *inode, int mask)
 const struct inode_operations proc_fd_inode_operations = {
 	.lookup		= proc_lookupfd,
 	.permission	= proc_fd_permission,
-	.setattr	= proc_setattr,
+	.setattr	= proc_nochmod_setattr,
 };
 
 static struct dentry *proc_fdinfo_instantiate(struct dentry *dentry,
@@ -387,7 +384,7 @@ static int proc_open_fdinfo(struct inode *inode, struct file *file)
 
 const struct inode_operations proc_fdinfo_inode_operations = {
 	.lookup		= proc_lookupfdinfo,
-	.setattr	= proc_setattr,
+	.setattr	= proc_nochmod_setattr,
 };
 
 const struct file_operations proc_fdinfo_operations = {
