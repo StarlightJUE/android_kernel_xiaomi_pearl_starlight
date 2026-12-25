@@ -1,8 +1,8 @@
-# Pearl Kernel (`5.10.240-Starlight-Neko-Meow`)
+# Pearl Kernel (`5.10.276-Starlight-Neko-Meow`)
 
 简体中文 | [English](README.md)
 
-适用于 **Redmi Note 12T Pro (`pearl`)**（联发科天玑 8200-Ultra / `MT6895`，ARM64 Cortex-A55 + Cortex-A78）的自定义 Linux `5.10.240` 内核源码树，基于 [`Xiaomi-MT6896-OSS/android_kernel_xiaomi_mt6895`](https://github.com/Xiaomi-MT6896-OSS/android_kernel_xiaomi_mt6895)（`cc3f4cea5`）构建与优化。
+适用于 **Redmi Note 12T Pro (`pearl`)**（联发科天玑 8200-Ultra / `MT6895`，ARM64 Cortex-A55 + Cortex-A78）的自定义 Linux `5.10.276` LTS（最终 EOL 版本，2026-12-01）内核源码树，最初基于 [`Xiaomi-MT6896-OSS/android_kernel_xiaomi_mt6895`](https://github.com/Xiaomi-MT6896-OSS/android_kernel_xiaomi_mt6895)（`cc3f4cea5`，Linux `5.10.240`）构建，并已合并升级 `v5.10.240..v5.10.276`。
 
 ---
 
@@ -38,10 +38,21 @@
 - **默认开启**：`CONFIG_LRU_GEN=y`、`CONFIG_LRU_GEN_ENABLED=y`、`# CONFIG_LRU_GEN_STATS is not set`。
 - **配合内置 BBRv3 的默认 `fq` 调度器**：`CONFIG_NET_SCH_DEFAULT=y`、`CONFIG_DEFAULT_FQ=y`、`CONFIG_DEFAULT_NET_SCH="fq"`（`CONFIG_NET_SCH_FQ=y`），搭配内置 `CONFIG_TCP_CONG_BBR=y` 与 `CONFIG_DEFAULT_TCP_CONG="bbr"`。
 
-### 5. 其他特性与修复
+### 5. Linux `5.10.276` LTS 升级与 Android `fs/fuse/` 安全修复
+- **LTS 升级（`v5.10.240..v5.10.276`）**：合入 Linux `5.10.241..5.10.276` 全部上游安全与稳定性补丁（最终 EOL 版本，2026-12-01；全树 `5780 files changed, 89063 insertions(+), 53503 deletions(-)`，另新增 50 个上游文件），完整保留 `lib/zstd` 1.5.2、MGLRU + `mm/vmscan.c` 全部 26 个 `trace_android_vh_*` 厂商钩子、原生 `PAGE_SIZE` `zram` zstd 后端、`fs/ntfs3`、`ashmem.c` 修复、内置 nftables（47 项）与默认 `fq` + BBRv3。
+- **Android `fs/fuse/` 安全修复（来源 `android13-5.10-lts` `70bb22b`）**：
+  - `fuse_i.h`：新增 `fuse_entry_bpf_put()` 与 `fuse_bpf_backing_allowed()`（将 FUSE-BPF lookup backing 限制在 `!default_permissions && minor >= 31`）。
+  - `backing.c`：修复 `inode_unlock` 顺序、`IS_ERR(newent)` 前 `inode = NULL`（防 double-`iput`）、`fuse_backing_mmap` 中 `swap(vma->vm_file, backing_file)`、`FUSE_ACTION_{REMOVE,REPLACE}` 的 `xchg` 与 NULL 检查、`feb->bpf_file = NULL`（防 double-`fput`）、`fuse_entry_bpf_put` 与 `fuse_iget_backing(..., 0, d_inode(...))`。
+  - `dev.c`：接入 `fuse_bpf_backing_allowed` 门控、lookup reply 合法性校验（仅允许 `S_ISREG|S_ISDIR`、拒绝 `FUSE_SUPER_MAGIC` 且校验 `s_stack_depth < FILESYSTEM_MAX_STACK_DEPTH`）、修复 `FUSE_CANONICAL_PATH` 边界与 NUL 终止问题。
+  - `dir.c`：补全 `fuse_entry_bpf_put` 生命周期与 `fuse_bpf_backing_allowed` 门控。
+  - `inode.c`：将 `fuse_init_inode` 移入 `I_NEW`、`OPT_ROOT_DIR` 拒绝 FUSE 或叠层过深的 `root_dir` 并设置 `fm->sb->s_stack_depth`。
+  - `passthrough.c`、`Kconfig`、`Makefile`、`acl.c`、`dax.c`、`xattr.c` 与 `android13-5.10-lts` `70bb22b` 字节一致。
+- **Android 5.10 FUSE Passthrough 说明**：Android 5.10 的 Kconfig 中**不存在 `CONFIG_FUSE_PASSTHROUGH`**（那是 Linux 6.9+ 才引入的选项）；开启 `CONFIG_FUSE_FS=y` 时，`fs/fuse/passthrough.c` 会无条件编入 `fuse-y`，且 `fs/fuse/inode.c` 默认通告 `FUSE_PASSTHROUGH`（运行期用户态开关：`getprop persist.sys.fuse.passthrough.enable`）。
+
+### 6. 其他特性与修复
 - **内置文件系统支持（`fs_ntfs3_btrfs.fragment`）**：向后移植 Paragon NTFS3 读写驱动（`fs/ntfs3/`）并内置 Btrfs 文件系统支持（含 POSIX ACL 与 UTF-8 NLS）。
 - **Ashmem 内存映射修复（`drivers/staging/android/ashmem.c`）**：补回 `ashmem_mmap` 中缺失的 `out` 标签与 `mutex_unlock`，避免异常路径死锁。
-- **宽松 LKM 与版本标识定制（`relaxed.fragment`、`brand_starlight.fragment`）**：关闭 `CFI_CLANG`、`LTO_CLANG*`、`MODVERSIONS`，并将内核版本串固定为干净的 `5.10.240-Starlight-Neko-Meow`（不带 git SHA 后缀），完美兼容外部 KernelSU LKM 以及单模块热替换编译（如直接替换 `zram.ko` 而无需重刷整包）。
+- **宽松 LKM 与版本标识定制（`relaxed.fragment`、`brand_starlight.fragment`）**：关闭 `CFI_CLANG`、`LTO_CLANG*`、`MODVERSIONS`，并将内核版本串固定为干净的 `5.10.276-Starlight-Neko-Meow`（不带 git SHA 后缀），完美兼容外部 KernelSU LKM 以及单模块热替换编译（如直接替换 `zram.ko` 而无需重刷整包）。
 
 ---
 
@@ -51,7 +62,7 @@
 - `relaxed.fragment`：关闭 CFI / LTO / MODVERSIONS，开启 kallsyms / ftrace / kprobes / ikconfig 等开发观测能力。
 - `fs_ntfs3_btrfs.fragment`：启用内置 `NTFS3_FS`（含 `LZX_XPRESS` 与 POSIX ACL）及 `BTRFS_FS`。
 - `trim_pearl.fragment`：面向 Pearl / MT6895 实机核验过的可选精简配置片段。
-- `brand_starlight.fragment`：设定纯净的 `5.10.240-Starlight-Neko-Meow` 内核版本号。
+- `brand_starlight.fragment`：设定纯净的 `5.10.276-Starlight-Neko-Meow` 内核版本号。
 - `net_nftables.fragment`：内置启用完整（`=y`）nftables 支持（共 47 项，含 `inet`/`ipv4`/`ipv6`/`arp`/`netdev`/`bridge`、`TPROXY`/`SOCKET`/`REDIRECT`/`MASQ`/`NAT`/`CT`、`NFT_COMPAT` 与流表卸载）。
 - `perf_mglru_fq.fragment`：默认开启 MGLRU（`CONFIG_LRU_GEN=y`、`CONFIG_LRU_GEN_ENABLED=y`、`# CONFIG_LRU_GEN_STATS is not set`），并将默认队列调度器设为 `fq`（`CONFIG_NET_SCH_DEFAULT=y`、`CONFIG_DEFAULT_FQ=y`、`CONFIG_DEFAULT_NET_SCH="fq"`）以配合内置 BBRv3。
 
@@ -102,7 +113,17 @@ nft list ruleset
 
 cat /sys/kernel/mm/lru_gen/enabled
 sysctl net.ipv4.tcp_congestion_control net.core.default_qdisc
+getprop persist.sys.fuse.passthrough.enable
 ```
+
+### 4. 最新三分区构建产物摘要（`5.10.276-Starlight-Neko-Meow`）
+- **模块**：树内剥离模块共 **409** 个 `.ko`（`vermagic=5.10.276-Starlight-Neko-Meow SMP preempt mod_unload aarch64`）；`vendor_boot` 替换 **181** 个一阶段 `.ko`（含新 `mt6895.dtb`，`327,280` B）；`vendor_dlkm` 收录 **409** 个 `.ko` + 4 个元数据文件（`modules.load` 共 **175** 项，**0** 缺失；`e2fsck -fn` 校验干净：`431/17408 files (1.2% non-contiguous), 14315/17408 blocks`）。
+- **`Image.gz`**：`15,234,117` B（`sha256=09b0485e434fa92a0d45d11ed05580c5a06024b90797fe1c43a91aae19302935`）
+- **`boot_pearl_starlight_clean.img`**：`18,128,896` B（`sha256=acb662c3c7ef90e22aad0f9f7850b72faebe5248cfd4702ca63318db03f3e500`）
+- **`boot_pearl_starlight_ksu_lkm.img`**：`18,608,128` B（`sha256=e0a1f06b3ea95d53c7b6224bc9f6f557b96ba440dc6c393bc853f6ab2e4e2739`；`kernelsu.ko` `v3.3.2` / `fdd2012b` / `KSU_VERSION=32767`，`330,176` B，`sha256=c96bbf5f2d87de7f251b8de13b58c546573386a92d13e001c0c886135cc6578b`）
+- **`vendor_boot_pearl_starlight.img`**：`27,525,120` B（`sha256=fe11258c7c7573046d1ad30dce3cbd013757ca78b8ee08d91c7b02e70d042fba`）
+- **`vendor_dlkm_pearl_starlight.img`**：`71,303,168` B / `68 MiB` ext4（`sha256=f346e3d157f2a13cb13df733e0d470703edd3077f3b1e074544cf3a81634a881`；`zram.ko` `49,400` B，`sha256=6a4135a75d8216c04f7c63de009a77d05801dadc32674bf25a8ce50d6f9568ce`）
+- **`pearl_modules_starlight_ksu.zip`**：`15,405,754` B（`sha256=5b8a51dceddbf58e15160c25153adf811a0e2cd1e216c4c608f437df48ee4fc7`）
 
 ---
 

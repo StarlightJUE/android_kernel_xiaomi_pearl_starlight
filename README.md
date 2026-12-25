@@ -1,8 +1,8 @@
-# Pearl Kernel (`5.10.240-Starlight-Neko-Meow`)
+# Pearl Kernel (`5.10.276-Starlight-Neko-Meow`)
 
 [简体中文](README_zh-CN.md) | English
 
-Custom Linux `5.10.240` kernel tree for **Redmi Note 12T Pro (`pearl`)** (MediaTek Dimensity 8200-Ultra / `MT6895`, ARM64 Cortex-A55 + Cortex-A78), forked from [`Xiaomi-MT6896-OSS/android_kernel_xiaomi_mt6895`](https://github.com/Xiaomi-MT6896-OSS/android_kernel_xiaomi_mt6895) (`cc3f4cea5`).
+Custom Linux `5.10.276` LTS (final EOL release, 2026-12-01) kernel tree for **Redmi Note 12T Pro (`pearl`)** (MediaTek Dimensity 8200-Ultra / `MT6895`, ARM64 Cortex-A55 + Cortex-A78), forked from [`Xiaomi-MT6896-OSS/android_kernel_xiaomi_mt6895`](https://github.com/Xiaomi-MT6896-OSS/android_kernel_xiaomi_mt6895) (`cc3f4cea5`, original Linux `5.10.240` base) and upgraded via `v5.10.240..v5.10.276`.
 
 ---
 
@@ -38,10 +38,21 @@ Enables **47 built-in (`=y`)** netfilter/nftables options covering full routing,
 - **Default config**: `CONFIG_LRU_GEN=y`, `CONFIG_LRU_GEN_ENABLED=y`, `# CONFIG_LRU_GEN_STATS is not set`.
 - **Fair Queue (`fq`) default qdisc for built-in BBRv3**: `CONFIG_NET_SCH_DEFAULT=y`, `CONFIG_DEFAULT_FQ=y`, `CONFIG_DEFAULT_NET_SCH="fq"` (`CONFIG_NET_SCH_FQ=y`), paired with built-in `CONFIG_TCP_CONG_BBR=y` and `CONFIG_DEFAULT_TCP_CONG="bbr"`.
 
-### 5. Additional Features & Fixes
+### 5. Linux `5.10.276` LTS Upgrade & Android `fs/fuse/` Security Fixes
+- **LTS Upgrade (`v5.10.240..v5.10.276`)**: Merges all upstream Linux `5.10.241..5.10.276` security and stability patches (final 5.10 LTS EOL release, 2026-12-01; `5780 files changed, 89063 insertions(+), 53503 deletions(-)` plus 50 new upstream files) while preserving `lib/zstd` 1.5.2, MGLRU + all 26 `trace_android_vh_*` vendor hooks in `mm/vmscan.c`, native `PAGE_SIZE` `zram` zstd backend, `fs/ntfs3`, `ashmem.c` fix, 47 built-in `nftables` options, and default `fq` + BBRv3.
+- **Android `fs/fuse/` security fixes (from `android13-5.10-lts` `70bb22b`)**:
+  - `fuse_i.h`: Adds `fuse_entry_bpf_put()` and `fuse_bpf_backing_allowed()` (gates FUSE-BPF lookup backing to `!default_permissions && minor >= 31`).
+  - `backing.c`: Fixes `inode_unlock` ordering, `inode = NULL` before `IS_ERR(newent)` double-`iput`, `swap(vma->vm_file, backing_file)` in `fuse_backing_mmap`, `xchg` + NULL checks in `FUSE_ACTION_{REMOVE,REPLACE}`, `feb->bpf_file = NULL` double-`fput`, `fuse_entry_bpf_put`, and `fuse_iget_backing(..., 0, d_inode(...))`.
+  - `dev.c`: Applies `fuse_bpf_backing_allowed` gating, lookup reply validation (`S_ISREG|S_ISDIR`, rejects `FUSE_SUPER_MAGIC`, enforces `s_stack_depth < FILESYSTEM_MAX_STACK_DEPTH`), and `FUSE_CANONICAL_PATH` bounds/NUL-termination fix.
+  - `dir.c`: Completes `fuse_entry_bpf_put` lifecycle and `fuse_bpf_backing_allowed` gating.
+  - `inode.c`: Moves `fuse_init_inode` inside `I_NEW`, rejects FUSE/over-deep `root_dir` in `OPT_ROOT_DIR`, and sets `fm->sb->s_stack_depth`.
+  - `passthrough.c`, `Kconfig`, `Makefile`, `acl.c`, `dax.c`, and `xattr.c` were already byte-identical to `android13-5.10-lts` `70bb22b`.
+- **Android 5.10 FUSE Passthrough note**: `CONFIG_FUSE_PASSTHROUGH` does **not** exist in Android 5.10 Kconfig (that option was introduced in Linux 6.9+). When `CONFIG_FUSE_FS=y`, `fs/fuse/passthrough.c` is unconditionally compiled into `fuse-y`, and `fs/fuse/inode.c` advertises `FUSE_PASSTHROUGH` by default (userspace toggle: `getprop persist.sys.fuse.passthrough.enable`).
+
+### 6. Additional Features & Fixes
 - **Built-in Filesystems (`fs_ntfs3_btrfs.fragment`)**: Backported Paragon NTFS3 read-write driver (`fs/ntfs3/`) and Btrfs with POSIX ACL and UTF-8 NLS enabled.
 - **Ashmem Fix (`drivers/staging/android/ashmem.c`)**: Restores the missing `out` label and `mutex_unlock` in `ashmem_mmap`.
-- **Relaxed LKM & Clean Branding (`relaxed.fragment`, `brand_starlight.fragment`)**: Disables `CFI_CLANG`, `LTO_CLANG*`, and `MODVERSIONS` with `CONFIG_LOCALVERSION="-Starlight-Neko-Meow"` (clean `5.10.240-Starlight-Neko-Meow` release string without git SHA suffix), allowing out-of-tree KernelSU LKM and drop-in single-module rebuilds (`zram.ko`).
+- **Relaxed LKM & Clean Branding (`relaxed.fragment`, `brand_starlight.fragment`)**: Disables `CFI_CLANG`, `LTO_CLANG*`, and `MODVERSIONS` with `CONFIG_LOCALVERSION="-Starlight-Neko-Meow"` (clean `5.10.276-Starlight-Neko-Meow` release string without git SHA suffix), allowing out-of-tree KernelSU LKM and drop-in single-module rebuilds (`zram.ko`).
 
 ---
 
@@ -51,7 +62,7 @@ Located under `arch/arm64/configs/vendor/starlight/`:
 - `relaxed.fragment`: Disables CFI/LTO/MODVERSIONS; enables kallsyms/ftrace/kprobes/ikconfig.
 - `fs_ntfs3_btrfs.fragment`: Enables built-in `NTFS3_FS` (`LZX_XPRESS`, POSIX ACL) and `BTRFS_FS`.
 - `trim_pearl.fragment`: Optional Pearl/MT6895 hardware-verified trimming fragment.
-- `brand_starlight.fragment`: Sets clean `5.10.240-Starlight-Neko-Meow` release string.
+- `brand_starlight.fragment`: Sets clean `5.10.276-Starlight-Neko-Meow` release string.
 - `net_nftables.fragment`: Enables full built-in (`=y`) nftables support (47 options including `inet`/`ipv4`/`ipv6`/`arp`/`netdev`/`bridge`, `TPROXY`/`SOCKET`/`REDIRECT`/`MASQ`/`NAT`/`CT`, `NFT_COMPAT`, and flow offload).
 - `perf_mglru_fq.fragment`: Enables MGLRU by default (`CONFIG_LRU_GEN=y`, `CONFIG_LRU_GEN_ENABLED=y`, `# CONFIG_LRU_GEN_STATS is not set`) and sets `fq` as the default packet scheduler (`CONFIG_NET_SCH_DEFAULT=y`, `CONFIG_DEFAULT_FQ=y`, `CONFIG_DEFAULT_NET_SCH="fq"`) for built-in BBRv3.
 
@@ -102,7 +113,17 @@ nft list ruleset
 
 cat /sys/kernel/mm/lru_gen/enabled
 sysctl net.ipv4.tcp_congestion_control net.core.default_qdisc
+getprop persist.sys.fuse.passthrough.enable
 ```
+
+### 4. Latest Build Artifact Summary (`5.10.276-Starlight-Neko-Meow`)
+- **Modules**: `409` stripped in-tree `.ko` modules (`vermagic=5.10.276-Starlight-Neko-Meow SMP preempt mod_unload aarch64`); `vendor_boot` replaces `181` first-stage `.ko`s (+ `mt6895.dtb`, `327,280` B); `vendor_dlkm` stages `409` `.ko`s + 4 metadata files (`modules.load`: `175` entries, `0` missing; `e2fsck -fn`: `431/17408 files (1.2% non-contiguous), 14315/17408 blocks`).
+- **`Image.gz`**: `15,234,117` B (`sha256=09b0485e434fa92a0d45d11ed05580c5a06024b90797fe1c43a91aae19302935`)
+- **`boot_pearl_starlight_clean.img`**: `18,128,896` B (`sha256=acb662c3c7ef90e22aad0f9f7850b72faebe5248cfd4702ca63318db03f3e500`)
+- **`boot_pearl_starlight_ksu_lkm.img`**: `18,608,128` B (`sha256=e0a1f06b3ea95d53c7b6224bc9f6f557b96ba440dc6c393bc853f6ab2e4e2739`; `kernelsu.ko` `v3.3.2` / `fdd2012b` / `KSU_VERSION=32767`, `330,176` B, `sha256=c96bbf5f2d87de7f251b8de13b58c546573386a92d13e001c0c886135cc6578b`)
+- **`vendor_boot_pearl_starlight.img`**: `27,525,120` B (`sha256=fe11258c7c7573046d1ad30dce3cbd013757ca78b8ee08d91c7b02e70d042fba`)
+- **`vendor_dlkm_pearl_starlight.img`**: `71,303,168` B / `68 MiB` ext4 (`sha256=f346e3d157f2a13cb13df733e0d470703edd3077f3b1e074544cf3a81634a881`; `zram.ko` `49,400` B, `sha256=6a4135a75d8216c04f7c63de009a77d05801dadc32674bf25a8ce50d6f9568ce`)
+- **`pearl_modules_starlight_ksu.zip`**: `15,405,754` B (`sha256=5b8a51dceddbf58e15160c25153adf811a0e2cd1e216c4c608f437df48ee4fc7`)
 
 ---
 
