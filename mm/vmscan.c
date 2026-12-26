@@ -3659,13 +3659,14 @@ static void walk_mm(struct lruvec *lruvec, struct mm_struct *mm, struct lru_gen_
 static struct lru_gen_mm_walk *set_mm_walk(struct pglist_data *pgdat)
 {
 	struct lru_gen_mm_walk *walk = current->reclaim_state->mm_walk;
+	bool use_pgdat_walk = current_is_kswapd() && kswapd_threads == 1;
 
-	if (pgdat && current_is_kswapd()) {
+	if (pgdat && use_pgdat_walk) {
 		VM_WARN_ON_ONCE(walk);
 
 		walk = &pgdat->mm_walk;
 	} else if (!pgdat && !walk) {
-		VM_WARN_ON_ONCE(current_is_kswapd());
+		VM_WARN_ON_ONCE(use_pgdat_walk);
 
 		walk = kzalloc(sizeof(*walk), __GFP_HIGH | __GFP_NOMEMALLOC | __GFP_NOWARN);
 	}
@@ -3684,7 +3685,7 @@ static void clear_mm_walk(void)
 
 	current->reclaim_state->mm_walk = NULL;
 
-	if (!current_is_kswapd())
+	if (!(current_is_kswapd() && kswapd_threads == 1))
 		kfree(walk);
 }
 

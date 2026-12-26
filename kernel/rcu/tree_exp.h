@@ -656,8 +656,15 @@ static void rcu_exp_handler(void *unused)
 	 * First, the common case of not being in an RCU read-side
 	 * critical section.  If also enabled or idle, immediately
 	 * report the quiescent state, otherwise defer.
+	 *
+	 * A negative nesting depth should never happen and indicates an
+	 * unbalanced rcu_read_unlock() somewhere.  Complain about it, but
+	 * still report (or defer) the quiescent state as in the !depth case
+	 * so that a single imbalance cannot stall every subsequent expedited
+	 * grace period system-wide.
 	 */
-	if (!depth) {
+	if (depth <= 0) {
+		WARN_ON_ONCE(depth < 0);
 		if (!(preempt_count() & (PREEMPT_MASK | SOFTIRQ_MASK)) ||
 		    rcu_dynticks_curr_cpu_in_eqs()) {
 			rcu_report_exp_rdp(rdp);
@@ -681,18 +688,12 @@ static void rcu_exp_handler(void *unused)
 	 * can have caused this quiescent state to already have been
 	 * reported, so we really do need to check ->expmask.
 	 */
-	if (depth > 0) {
-		raw_spin_lock_irqsave_rcu_node(rnp, flags);
-		if (rnp->expmask & rdp->grpmask) {
-			rdp->exp_deferred_qs = true;
-			t->rcu_read_unlock_special.b.exp_hint = true;
-		}
-		raw_spin_unlock_irqrestore_rcu_node(rnp, flags);
-		return;
+	raw_spin_lock_irqsave_rcu_node(rnp, flags);
+	if (rnp->expmask & rdp->grpmask) {
+		rdp->exp_deferred_qs = true;
+		t->rcu_read_unlock_special.b.exp_hint = true;
 	}
-
-	// Finally, negative nesting depth should not happen.
-	WARN_ON_ONCE(1);
+	raw_spin_unlock_irqrestore_rcu_node(rnp, flags);
 }
 
 /* PREEMPTION=y, so no PREEMPTION=n expedited grace period to clean up after. */

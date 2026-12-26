@@ -289,6 +289,7 @@ int __kprobes kprobe_fault_handler(struct pt_regs *regs, unsigned int fsr)
 			BUG();
 
 		if (kcb->kprobe_status == KPROBE_REENTER) {
+			kprobes_restore_local_irqflag(kcb, regs);
 			restore_previous_kprobe(kcb);
 		} else {
 			kprobes_restore_local_irqflag(kcb, regs);

@@ -325,8 +325,8 @@ static ssize_t idle_store(struct device *dev,
 		struct device_attribute *attr, const char *buf, size_t len)
 {
 	struct zram *zram = dev_to_zram(dev);
-	unsigned long nr_pages = zram->disksize >> PAGE_SHIFT;
-	int index;
+	unsigned long nr_pages;
+	unsigned long index;
 
 	if (!sysfs_streq(buf, "all"))
 		return -EINVAL;
@@ -337,6 +337,8 @@ static ssize_t idle_store(struct device *dev,
 		return -EINVAL;
 	}
 
+	/* disksize is stable only under init_lock once initialized */
+	nr_pages = zram->disksize >> PAGE_SHIFT;
 	for (index = 0; index < nr_pages; index++) {
 		/*
 		 * Do not mark ZRAM_UNDER_WB slot as ZRAM_IDLE to close race.
@@ -667,7 +669,7 @@ static ssize_t writeback_store(struct device *dev,
 		struct device_attribute *attr, const char *buf, size_t len)
 {
 	struct zram *zram = dev_to_zram(dev);
-	unsigned long nr_pages = zram->disksize >> PAGE_SHIFT;
+	unsigned long nr_pages;
 	unsigned long index = 0;
 	struct bio bio;
 	struct bio_vec bio_vec;
@@ -684,11 +686,9 @@ static ssize_t writeback_store(struct device *dev,
 		if (strncmp(buf, PAGE_WB_SIG, sizeof(PAGE_WB_SIG) - 1))
 			return -EINVAL;
 
-		if (kstrtol(buf + sizeof(PAGE_WB_SIG) - 1, 10, &index) ||
-				index >= nr_pages)
+		if (kstrtol(buf + sizeof(PAGE_WB_SIG) - 1, 10, &index))
 			return -EINVAL;
 
-		nr_pages = 1;
 		mode = PAGE_WRITEBACK;
 	}
 
@@ -696,6 +696,16 @@ static ssize_t writeback_store(struct device *dev,
 	if (!init_done(zram)) {
 		ret = -EINVAL;
 		goto release_init_lock;
+	}
+
+	/* disksize is stable only under init_lock once initialized */
+	nr_pages = zram->disksize >> PAGE_SHIFT;
+	if (mode == PAGE_WRITEBACK) {
+		if (index >= nr_pages) {
+			ret = -EINVAL;
+			goto release_init_lock;
+		}
+		nr_pages = 1;
 	}
 
 	if (!zram->backing_dev) {
@@ -1745,8 +1755,12 @@ static int zram_recompress(struct zram *zram, u32 index, struct page *page,
 	unsigned int comp_len_new = 0;
 	u32 best_prio = 0;
 	u32 num_recomps = 0;
+	u32 cur_prio;
 	bool found = false;
 	bool any_better = false;
+#ifdef CONFIG_ZRAM_MEMORY_TRACKING
+	ktime_t ac_time;
+#endif
 	void *src, *dst;
 	int ret;
 
@@ -1757,6 +1771,19 @@ static int zram_recompress(struct zram *zram, u32 index, struct page *page,
 	comp_len_old = zram_get_obj_size(zram, index);
 	/* Do not recompress objects that are already "small enough". */
 	if (comp_len_old < threshold)
+		return 0;
+
+	/*
+	 * Skip objects that were already recompressed with the same or a
+	 * higher-priority algorithm before decompressing them: there is no
+	 * candidate stream left, so neither touch the data nor clear IDLE.
+	 */
+	cur_prio = zram_get_priority(zram, index);
+	if (prio <= cur_prio)
+		prio = cur_prio + 1;
+	while (prio < prio_max && !zram->comps[prio])
+		prio++;
+	if (prio >= prio_max)
 		return 0;
 
 	ret = zram_read_from_zspool(zram, page, index);
@@ -1840,7 +1867,14 @@ static int zram_recompress(struct zram *zram, u32 index, struct page *page,
 
 	zs_unmap_object(zram->mem_pool, handle_new);
 
+#ifdef CONFIG_ZRAM_MEMORY_TRACKING
+	/* zram_free_page() wipes the access time, keep it across recompress */
+	ac_time = zram->table[index].ac_time;
+#endif
 	zram_free_page(zram, index);
+#ifdef CONFIG_ZRAM_MEMORY_TRACKING
+	zram->table[index].ac_time = ac_time;
+#endif
 	zram_set_handle(zram, index, handle_new);
 	zram_set_obj_size(zram, index, comp_len_new);
 	zram_set_priority(zram, index, best_prio);
@@ -2375,11 +2409,11 @@ static ssize_t reset_store(struct device *dev,
 	fsync_bdev(bdev);
 	zram_reset_device(zram);
 	revalidate_disk_size(zram->disk, true);
-	bdput(bdev);
 
 	mutex_lock(&bdev->bd_mutex);
 	zram->claim = false;
 	mutex_unlock(&bdev->bd_mutex);
+	bdput(bdev);
 
 	return len;
 }

@@ -2126,6 +2126,8 @@ static int rto_next_cpu(struct root_domain *rd)
 		rd->rto_cpu = cpu;
 
 		if (cpu < nr_cpu_ids) {
+			if (cpu == this_cpu)
+				continue;
 			if (!has_pushable_tasks(cpu_rq(cpu)))
 				continue;
 			return cpu;
