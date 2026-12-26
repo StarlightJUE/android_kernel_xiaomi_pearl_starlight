@@ -544,12 +544,22 @@ uvc_v4l2_subscribe_event(struct v4l2_fh *fh,
 	if (sub->type < UVC_EVENT_FIRST || sub->type > UVC_EVENT_LAST)
 		return -EINVAL;
 
-	if (sub->type == UVC_EVENT_SETUP && uvc->func_connected)
-		return -EBUSY;
+	mutex_lock(&uvc->lock);
+
+	if (uvc->func_unbound) {
+		dev_dbg(uvc->v4l2_dev.dev, "%s: func_unbound\n", __func__);
+		ret = -ENODEV;
+		goto out_unlock;
+	}
+
+	if (sub->type == UVC_EVENT_SETUP && uvc->func_connected) {
+		ret = -EBUSY;
+		goto out_unlock;
+	}
 
 	ret = v4l2_event_subscribe(fh, sub, 10, &uvc_v4l2_event_ch_ops);
 	if (ret < 0)
-		return ret;
+		goto out_unlock;
 
 	if (sub->type == UVC_EVENT_SETUP) {
 		uvc->func_connected = true;
@@ -557,8 +567,9 @@ uvc_v4l2_subscribe_event(struct v4l2_fh *fh,
 		uvc_function_connect(uvc);
 	}
 
+out_unlock:
 	mutex_unlock(&uvc->lock);
-	return 0;
+	return ret;
 }
 
 static void uvc_v4l2_disable(struct uvc_device *uvc)

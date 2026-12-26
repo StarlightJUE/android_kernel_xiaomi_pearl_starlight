@@ -1440,10 +1440,13 @@ int g_audio_setup(struct g_audio *g_audio, const char *pcm_name,
 		return 0;
 
 snd_fail:
+	/* u_audio_card_free() releases uac and its buffers */
+	g_audio->uac = NULL;
 	snd_card_free(card);
 	return err;
 
 fail:
+	g_audio->uac = NULL;
 	kfree(uac->p_prm.reqs);
 	kfree(uac->c_prm.reqs);
 	kfree(uac->p_prm.rbuf);
@@ -1466,8 +1469,16 @@ void g_audio_cleanup(struct g_audio *g_audio)
 	g_audio->uac = NULL;
 
 	card = uac->card;
-	if (card)
+	if (card) {
+		/*
+		 * uac and its request/buffer arrays are owned by the card
+		 * and released by u_audio_card_free() once the last user
+		 * closes it; freeing them here would be a use-after-free
+		 * and a double free.
+		 */
 		snd_card_free_when_closed(card);
+		return;
+	}
 
 	kfree(uac->p_prm.reqs);
 	kfree(uac->c_prm.reqs);

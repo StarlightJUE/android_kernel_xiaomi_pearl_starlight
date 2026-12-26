@@ -1488,7 +1488,16 @@ void usb_del_gadget(struct usb_gadget *gadget)
 
 	kobject_uevent(&udc->dev.kobj, KOBJ_REMOVE);
 	sysfs_remove_link(&udc->dev.kobj, "gadget");
-	flush_work(&gadget->work);
+
+	/*
+	 * Prevent usb_gadget_set_state() from scheduling new state work and
+	 * make sure no queued instance can run after the udc is gone.
+	 */
+	spin_lock_irqsave(&gadget->state_lock, flags);
+	gadget->teardown = true;
+	spin_unlock_irqrestore(&gadget->state_lock, flags);
+	cancel_work_sync(&gadget->work);
+
 	device_unregister(&udc->dev);
 	device_del(&gadget->dev);
 }
