@@ -36,6 +36,7 @@
 ### 4. 多代 LRU（MGLRU）与默认 `fq` 队列调度（`arch/arm64/configs/vendor/starlight/perf_mglru_fq.fragment`）
 - **MGLRU（来源 `android13-5.10-lts` `70bb22b` / Linux `5.10.276`，提交 `cd1f7779a`）**：共改动 32 个文件，完整保留 `mm/vmscan.c` 中全部 **26** 个 `trace_android_vh_*` 厂商钩子。64 位 `page->flags` 位宽核验：`NR_PAGEFLAGS=29`、`LRU_GEN_WIDTH=3`、`__LRU_REFS_WIDTH=2`，仍剩余 **28 个空闲位**。
 - **默认开启**：`CONFIG_LRU_GEN=y`、`CONFIG_LRU_GEN_ENABLED=y`、`# CONFIG_LRU_GEN_STATS is not set`。
+- **ARM64 运行态说明**：`/sys/kernel/mm/lru_gen/enabled` 在 ARM64 下的满血掩码为 `0x0003`（`LRU_GEN_NONLEAF_YOUNG` 仅 x86_64 硬件支持），建议搭配 `/sys/kernel/mm/lru_gen/min_ttl_ms=1000` 启用防抖动保护。
 - **配合内置 BBRv3 的默认 `fq` 调度器**：`CONFIG_NET_SCH_DEFAULT=y`、`CONFIG_DEFAULT_FQ=y`、`CONFIG_DEFAULT_NET_SCH="fq"`（`CONFIG_NET_SCH_FQ=y`），搭配内置 `CONFIG_TCP_CONG_BBR=y` 与 `CONFIG_DEFAULT_TCP_CONG="bbr"`。
 
 ### 5. Linux `5.10.276` LTS 升级与 Android `fs/fuse/` 安全修复
@@ -52,6 +53,7 @@
 ### 6. 安全加固、容器、CAKE、SquashFS 与 ZRAM 多算法重压缩（`arch/arm64/configs/vendor/starlight/hardening_container_zram.fragment`）
 - **`io_uring` sysctl 控制开关（移植自 Linux 6.6）**：保持 `CONFIG_IO_URING=y`，新增 `kernel.io_uring_disabled`（默认 **`2`** 全局禁用，root 可通过 `proc_dointvec_minmax` 在 `0..2` 双向切换）和 `kernel.io_uring_group`（默认 **`-1`**，范围 `-1..INT_MAX`）。
 - **安全加固默认项**：`CONFIG_BPF_UNPRIV_DEFAULT_OFF=y`（`kernel.unprivileged_bpf_disabled=2`）、`CONFIG_SECURITY_YAMA=y`（`kernel.yama.ptrace_scope=1`）。
+  - *注记*：Android 16 启动期 AOSP `netbpfload` 会按需将运行态 `kernel.unprivileged_bpf_disabled` 调整为 `0`，以供 `system_server`/`network_stack` 访问 `/sys/fs/bpf` map（属于系统正常行为，请勿强行覆写回 `2`）。
 - **原生 Linux 容器（不含 `USER_NS`）**：启用 `SYSVIPC`、`POSIX_MQUEUE`、`PID_NS`、`IPC_NS`、`CGROUP_PIDS`、`CGROUP_DEVICE`、`CFS_BANDWIDTH`、`BRIDGE_NETFILTER`、`MACVLAN`、`IPVLAN`；显式保持 `USER_NS`、`KVM`、`MPTCP`、`VSOCKETS` 关闭。
 - **网络与 SquashFS**：启用 `CONFIG_NET_SCH_CAKE=y`（按需选用，默认调度器仍为 `fq` + BBRv3），并内置 `CONFIG_SQUASHFS=y`（含 `ZSTD`、`LZ4`、`XZ`）。
 - **ZRAM 回写、内存追踪与 `CONFIG_ZRAM_MULTI_COMP`（移植自 Linux `v6.6.80`）**：
@@ -71,6 +73,7 @@
 
 ### 7. 其他特性与修复
 - **内置文件系统支持（`fs_ntfs3_btrfs.fragment`）**：向后移植 Paragon NTFS3 读写驱动（`fs/ntfs3/`）并内置 Btrfs 文件系统支持（含 POSIX ACL 与 UTF-8 NLS）。
+- **F2FS `inline_xattr_slab` 初始化修复（`fs/f2fs/super.c`、`fs/f2fs/xattr.c`，提交 `9de97d178`）**：在 `init_f2fs_fs()` / `exit_f2fs_fs()` 及错误回滚路径中补齐 `f2fs_init_xattr_cache()` 与 `f2fs_destroy_xattr_cache()` 调用，修复 `5.10.276` LTS 合并后全局 `inline_xattr_slab` 为 `NULL` 导致挂载 F2FS `/data` 首次 `xattr` 查询空指针 panic 的问题。
 - **Ashmem 内存映射修复（`drivers/staging/android/ashmem.c`）**：补回 `ashmem_mmap` 中缺失的 `out` 标签与 `mutex_unlock`，避免异常路径死锁。
 - **宽松 LKM 与版本标识定制（`relaxed.fragment`、`brand_starlight.fragment`）**：关闭 `CFI_CLANG`、`LTO_CLANG*`、`MODVERSIONS`，并将内核版本串固定为干净的 `5.10.276-Starlight-Neko-Meow`（不带 git SHA 后缀），完美兼容外部 KernelSU LKM 以及单模块热替换编译（如直接替换 `zram.ko` 而无需重刷整包）。
 
@@ -140,14 +143,15 @@ sysctl net.ipv4.tcp_congestion_control net.core.default_qdisc \
 getprop persist.sys.fuse.passthrough.enable
 ```
 
-### 4. 最新三分区构建产物摘要（`5.10.276-Starlight-Neko-Meow`，6 片段）
-- **模块**：树内剥离模块共 **409** 个 `.ko`（`vermagic=5.10.276-Starlight-Neko-Meow SMP preempt mod_unload aarch64`）；`vendor_boot` 替换 **181** 个一阶段 `.ko`（含新 `mt6895.dtb`，`327,280` B）；`vendor_dlkm` 收录 **409** 个 `.ko` + 4 个元数据文件（`modules.load` 共 **175** 项，**0** 缺失；`e2fsck -fn` 校验干净：`431/17408 files (1.2% non-contiguous), 14321/17408 blocks`）。
-- **`Image.gz`**：`15,350,577` B（`sha256=d8ef530aaab9c2eab19a21843568fb5ae19dc04b21fd1eb0e0b95a707a41449c`）
-- **`boot_pearl_starlight_clean.img`**：`18,243,584` B（`sha256=6a637ee7ad8aff836c3bc7c26605d6e7a6e11a1d6d44e9c930fd8701b96d9b99`）
-- **`boot_pearl_starlight_ksu_lkm.img`**：`18,722,816` B（`sha256=dee2cb0e1922d83398a2b01db5993861618134ce429cc6c1fce68c7c1d9d9abe`；`kernelsu.ko` `v3.3.2` / `fdd2012b` / `KSU_VERSION=32767`，`330,176` B，`sha256=2cf04a08520cf4373191a90ce3a6f289624b0182374b7165d295bb773cf8520d`）
+### 4. 最新三分区构建产物摘要（`5.10.276-Starlight-Neko-Meow`，提交 `9de97d178`，6 片段）
+- **实机验收摘要**：已在 Redmi Note 12T Pro（`pearl` / Android 16 AviumUI）实机开机通过，`f2fs_xattr_entry` slab、`io_uring_disabled=2`、`yama ptrace_scope=1`、`MGLRU 0x0003`、`ZRAM Multi-Comp (lz4+zstd)` 与 `bbr+fq` 均实测生效。
+- **模块**：树内剥离模块共 **409** 个 `.ko`（`vermagic=5.10.276-Starlight-Neko-Meow SMP preempt mod_unload aarch64`）；`vendor_boot` 替换 **181** 个一阶段 `.ko`（含新 `mt6895.dtb`，`327,280` B）；`vendor_dlkm` 收录 **409** 个 `.ko` + 4 个元数据文件（`modules.load` 共 **175** 项，**0** 缺失；`fsck.ext4 -n` 校验干净：`431/17408 files, 14321/17408 blocks`）。
+- **`Image.gz`**：`15,350,573` B（`sha256=e7d2528930886f883dbb6cac0fca1db7c49314bb68a796f37492a3e6807f68e4`）
+- **`boot_pearl_starlight_clean.img`**：`18,243,584` B（`sha256=c4a23c3656f90ce6a9becad5aa7fbaffaff58d017557129191408661c0fa5267`）
+- **`boot_pearl_starlight_ksu_lkm.img`**：`18,722,816` B（`sha256=2e23576dde899b46d648e94890bb51bc9cdf8116ea75921b92eee4c56dfc88f3`；`kernelsu.ko` `v3.3.2` / `fdd2012b` / `KSU_VERSION=32767`，`330,176` B，`sha256=2cf04a08520cf4373191a90ce3a6f289624b0182374b7165d295bb773cf8520d`）
 - **`vendor_boot_pearl_starlight.img`**：`27,541,504` B（`sha256=4167970a006a7ba58a6edec769a505f81d02ca579e7fb58e8246fc9f0934e9bb`）
-- **`vendor_dlkm_pearl_starlight.img`**：`71,303,168` B / `68 MiB` ext4（`sha256=bcff5ca3fef57b8f40c4d679cd700654884a6f839eed0b1951abb8afc77f232b`；`zram.ko` `76,416` B，`sha256=a882c401bc9631d7fc35fef5758add688d779fa589845817785531db1a66ac4c`）
-- **`pearl_modules_starlight_ksu.zip`**：`15,414,074` B（`sha256=d63dcd9729f39c37bbb1082d52d6b7d19c3b6ce028b776d62e07436081cbbe8c`）
+- **`vendor_dlkm_pearl_starlight.img`**：`71,303,168` B / `68 MiB` ext2/ext4 镜像（`sha256=5f4bd2f96497f0f4cc63103cad14b7729038ceb61c3583ce47a90a9bf13ab6f9`；`zram.ko` `76,416` B，`sha256=a882c401bc9631d7fc35fef5758add688d779fa589845817785531db1a66ac4c`）
+- **`pearl_modules_starlight_ksu.zip`**：`15,414,074` B（`sha256=2a45c59bbc1bbdbd9076c2e9fb6acfcd1afb316a1fa59a5558a79ea1612ffaa0`）
 
 ---
 
