@@ -1066,12 +1066,20 @@ ssize_t fuse_backing_mmap(struct file *file, struct vm_area_struct *vma)
 	if (WARN_ON(file != vma->vm_file))
 		return -EIO;
 
-	get_file(backing_file);
-	swap(vma->vm_file, backing_file);
-	fput(backing_file);
+	/*
+	 * On failure mmap_region() drops the reference on the original file
+	 * itself, so only release the original file once ->mmap() succeeded
+	 * and otherwise put back the original file and drop our reference on
+	 * the backing file.
+	 */
+	vma->vm_file = get_file(backing_file);
 	ret = call_mmap(vma->vm_file, vma);
-	if (ret)
+	if (ret) {
+		vma->vm_file = file;
+		fput(backing_file);
 		return ret;
+	}
+	fput(file);
 
 	if (file->f_flags & O_NOATIME)
 		return ret;
@@ -1468,8 +1476,8 @@ int fuse_mknod_backing(
 		goto out;
 	}
 	inode = fuse_iget_backing(dir->i_sb, 0, d_inode(backing_path.dentry));
-	if (IS_ERR(inode)) {
-		err = PTR_ERR(inode);
+	if (IS_ERR_OR_NULL(inode)) {
+		err = inode ? PTR_ERR(inode) : -ENOMEM;
 		goto out;
 	}
 	d_instantiate(entry, inode);
@@ -1548,8 +1556,8 @@ int fuse_mkdir_backing(
 	}
 	inode = fuse_iget_backing(dir_inode->i_sb, 0,
 				  backing_path.dentry->d_inode);
-	if (IS_ERR(inode)) {
-		err = PTR_ERR(inode);
+	if (IS_ERR_OR_NULL(inode)) {
+		err = inode ? PTR_ERR(inode) : -ENOMEM;
 		goto out;
 	}
 	d_instantiate(entry, inode);
@@ -1899,8 +1907,8 @@ int fuse_link_backing(struct fuse_bpf_args *fa, struct dentry *entry,
 	}
 
 	fuse_new_inode = fuse_iget_backing(dir->i_sb, 0, d_inode(backing_new_path.dentry));
-	if (IS_ERR(fuse_new_inode)) {
-		err = PTR_ERR(fuse_new_inode);
+	if (IS_ERR_OR_NULL(fuse_new_inode)) {
+		err = fuse_new_inode ? PTR_ERR(fuse_new_inode) : -ENOMEM;
 		goto out;
 	}
 	d_instantiate(newent, fuse_new_inode);
@@ -2287,8 +2295,8 @@ int fuse_symlink_backing(
 		goto out;
 	}
 	inode = fuse_iget_backing(dir->i_sb, 0, d_inode(backing_path.dentry));
-	if (IS_ERR(inode)) {
-		err = PTR_ERR(inode);
+	if (IS_ERR_OR_NULL(inode)) {
+		err = inode ? PTR_ERR(inode) : -ENOMEM;
 		goto out;
 	}
 	d_instantiate(entry, inode);

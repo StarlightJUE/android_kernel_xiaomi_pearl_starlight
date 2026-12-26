@@ -6004,7 +6004,7 @@ static int io_poll_add_prep(struct io_kiocb *req, const struct io_uring_sqe *sqe
 	return 0;
 }
 
-static int __io_poll_add(struct io_kiocb *req, unsigned int issue_flags)
+static int __io_poll_add(struct io_kiocb *req)
 {
 	struct io_poll_iocb *poll = &req->poll;
 	struct io_poll_table ipt;
@@ -6015,15 +6015,16 @@ static int __io_poll_add(struct io_kiocb *req, unsigned int issue_flags)
 	ret = __io_arm_poll_handler(req, &req->poll, &ipt, poll->events);
 	if (!ret && ipt.error)
 		req_set_fail(req);
-	ret = ret ?: ipt.error;
-	if (ret)
-		__io_req_complete(req, issue_flags, ret, 0);
-	return ret;
+	return ret ?: ipt.error;
 }
 
 static int io_poll_add(struct io_kiocb *req, unsigned int issue_flags)
 {
-	__io_poll_add(req, issue_flags);
+	int ret;
+
+	ret = __io_poll_add(req);
+	if (ret)
+		__io_req_complete(req, issue_flags, ret, 0);
 	return 0;
 }
 
@@ -6055,7 +6056,7 @@ static int io_poll_update(struct io_kiocb *req, unsigned int issue_flags)
 		if (req->poll_update.update_user_data)
 			preq->user_data = req->poll_update.new_user_data;
 
-		ret2 = __io_poll_add(preq, issue_flags);
+		ret2 = __io_poll_add(preq);
 		/* successfully updated, don't complete poll request */
 		if (!ret2)
 			goto out;

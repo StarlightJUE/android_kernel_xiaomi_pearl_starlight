@@ -365,6 +365,7 @@ static int ntfs_fs_reconfigure(struct fs_context *fc)
 	struct super_block *sb = fc->root->d_sb;
 	struct ntfs_sb_info *sbi = sb->s_fs_info;
 	struct ntfs_mount_options *new_opts = fc->fs_private;
+	struct ntfs_mount_options *old_opts;
 	int ro_rw;
 
 	ro_rw = sb_rdonly(sb) && !(fc->sb_flags & SB_RDONLY);
@@ -390,7 +391,16 @@ static int ntfs_fs_reconfigure(struct fs_context *fc)
 		return -EINVAL;
 	}
 
-	memcpy(sbi->options, new_opts, sizeof(*new_opts));
+	/*
+	 * Take over the new options (including nls_name and the nls
+	 * reference) and release the old ones.  Clear fc->fs_private so that
+	 * ntfs_fs_free() does not free what is now owned by sbi.  Both option
+	 * sets hold their own reference on the same nls table (checked above).
+	 */
+	old_opts = sbi->options;
+	sbi->options = new_opts;
+	fc->fs_private = NULL;
+	put_mount_options(old_opts);
 
 	return 0;
 }
@@ -1255,8 +1265,9 @@ load_root:
 
 	sb->s_root = d_make_root(inode);
 	if (!sb->s_root) {
+		/* d_make_root() already dropped the inode reference. */
 		err = -ENOMEM;
-		goto put_inode_out;
+		goto out;
 	}
 
 	fc->fs_private = NULL;

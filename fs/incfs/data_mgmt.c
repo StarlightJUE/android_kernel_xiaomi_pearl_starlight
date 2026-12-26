@@ -454,8 +454,12 @@ static ssize_t zstd_decompress_safe(struct mount_info *mi,
 		mi->mi_zstd_stream = stream;
 	}
 
-	result = zstd_decompress_stream(mi->mi_zstd_stream, &outbuf, &inbuf) ?
-		-EBADMSG : outbuf.pos;
+	if (zstd_decompress_stream(mi->mi_zstd_stream, &outbuf, &inbuf)) {
+		zstd_reset_dstream(mi->mi_zstd_stream);
+		result = -EBADMSG;
+	} else {
+		result = outbuf.pos;
+	}
 
 	mod_delayed_work(system_wq, &mi->mi_zstd_cleanup_work,
 			 msecs_to_jiffies(5000));
