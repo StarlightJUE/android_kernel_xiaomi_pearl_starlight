@@ -4496,7 +4496,7 @@ void v4l2_ctrl_request_complete(struct media_request *req,
 	struct v4l2_ctrl_handler *hdl;
 	struct v4l2_ctrl_ref *ref;
 
-	if (!req || !main_hdl)
+	if (!req || !main_hdl || !main_hdl->buckets || !main_hdl->lock)
 		return;
 
 	/*
@@ -4523,6 +4523,8 @@ void v4l2_ctrl_request_complete(struct media_request *req,
 		}
 		hdl->request_is_queued = true;
 		obj = media_request_object_find(req, &req_ops, main_hdl);
+		if (!obj)
+			return;
 	}
 	hdl = container_of(obj, struct v4l2_ctrl_handler, req_obj);
 

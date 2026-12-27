@@ -667,8 +667,9 @@ static void mtk_imgsys_vb2_request_complete(struct vb2_buffer *vb)
 	struct mtk_imgsys_video_device *node =
 					mtk_imgsys_vbq_to_node(vb->vb2_queue);
 
-	v4l2_ctrl_request_complete(vb->req_obj.req,
-				   &node->ctrl_handler);
+	if (node->desc->supports_ctrls)
+		v4l2_ctrl_request_complete(vb->req_obj.req,
+					   &node->ctrl_handler);
 }
 
 static int mtk_imgsys_videoc_querycap(struct file *file, void *fh,

@@ -1197,9 +1197,11 @@ static void mtk_aie_vb2_stop_streaming(struct vb2_queue *vq)
 
 static void mtk_aie_vb2_request_complete(struct vb2_buffer *vb)
 {
+#if CHECK_SERVICE_0
 	struct mtk_aie_ctx *ctx = vb2_get_drv_priv(vb->vb2_queue);
 
 	v4l2_ctrl_request_complete(vb->req_obj.req, &ctx->hdl);
+#endif
 }
 
 static int mtk_aie_querycap(struct file *file, void *fh,
@@ -1736,8 +1738,10 @@ static void mtk_aie_device_run(void *priv)
 	/* mmdvfs */
 	//mtk_aie_mmdvfs_set(fd, 1, fd->aie_cfg->freq_level);
 
+#if CHECK_SERVICE_0
 	/* Complete request controls if any */
 	v4l2_ctrl_request_complete(src_buf->vb2_buf.req_obj.req, &ctx->hdl);
+#endif
 
 	atomic_inc(&fd->num_composing);
 
