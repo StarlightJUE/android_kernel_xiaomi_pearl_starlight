@@ -900,9 +900,8 @@ static int mtk_imgsys_vidioc_qbuf(struct file *file, void *priv,
 {
 	struct mtk_imgsys_pipe *pipe = video_drvdata(file);
 	struct mtk_imgsys_video_device *node = mtk_imgsys_file_to_node(file);
-	struct vb2_buffer *vb = node->dev_q.vbq.bufs[buf->index];
-	struct mtk_imgsys_dev_buffer *dev_buf =
-					mtk_imgsys_vb2_buf_to_dev_buf(vb);
+	struct vb2_buffer *vb;
+	struct mtk_imgsys_dev_buffer *dev_buf;
 	struct buf_info dyn_buf_info;
 	int ret = 0, i = 0;
 	unsigned long user_ptr = 0;
@@ -912,6 +911,20 @@ static int mtk_imgsys_vidioc_qbuf(struct file *file, void *priv,
 	struct v4l2_plane_pix_format *vfmt;
 	struct plane_pix_format *bfmt;
 #endif
+	if (buf->index >= node->dev_q.vbq.num_buffers) {
+		dev_dbg(pipe->imgsys_dev->dev,
+			"[%s] invalid buf index %u (num_buffers %u)\n",
+			__func__, buf->index, node->dev_q.vbq.num_buffers);
+		return -EINVAL;
+	}
+	vb = node->dev_q.vbq.bufs[buf->index];
+	if (!vb) {
+		dev_dbg(pipe->imgsys_dev->dev,
+			"[%s] NULL vb obtained with idx %d\n",
+			__func__, buf->index);
+		return -EINVAL;
+	}
+	dev_buf = mtk_imgsys_vb2_buf_to_dev_buf(vb);
 	if (!dev_buf) {
 		dev_dbg(pipe->imgsys_dev->dev, "[%s] NULL dev_buf obtained with idx %d\n", __func__,
 											buf->index);
@@ -919,10 +932,19 @@ static int mtk_imgsys_vidioc_qbuf(struct file *file, void *priv,
 	}
 
 	//support dynamic change size&fmt for std mode flow
-	req = media_request_get_by_fd(&pipe->imgsys_dev->mdev, buf->request_fd);
-	imgsys_req = mtk_imgsys_media_req_to_imgsys_req(req);
-	imgsys_req->tstate.time_qbuf = ktime_get_boottime_ns()/1000;
-	media_request_put(req);
+	if (buf->flags & V4L2_BUF_FLAG_REQUEST_FD) {
+		req = media_request_get_by_fd(&pipe->imgsys_dev->mdev,
+					      buf->request_fd);
+		if (IS_ERR(req)) {
+			dev_dbg(pipe->imgsys_dev->dev,
+				"[%s] invalid request_fd %d (%ld)\n",
+				__func__, buf->request_fd, PTR_ERR(req));
+			return PTR_ERR(req);
+		}
+		imgsys_req = mtk_imgsys_media_req_to_imgsys_req(req);
+		imgsys_req->tstate.time_qbuf = ktime_get_boottime_ns()/1000;
+		media_request_put(req);
+	}
 	if (!is_desc_fmt(node->dev_q.dev_fmt)) {
 		user_ptr =
 			(((unsigned long)(buf->m.planes[0].reserved[0]) << 32) |
@@ -948,6 +970,14 @@ static int mtk_imgsys_vidioc_qbuf(struct file *file, void *priv,
 					dyn_buf_info.fmt.fmt.pix_mp.height;
 			dev_buf->fmt.fmt.pix_mp.pixelformat =
 					dyn_buf_info.fmt.fmt.pix_mp.pixelformat;
+			if (dyn_buf_info.buf.num_planes > VIDEO_MAX_PLANES) {
+				dev_dbg(pipe->imgsys_dev->dev,
+					"[%s]%s:%s: invalid num_planes %u\n",
+					__func__, pipe->desc->name,
+					node->desc->name,
+					dyn_buf_info.buf.num_planes);
+				return -EINVAL;
+			}
 			for (i = 0; i < dyn_buf_info.buf.num_planes; i++) {
 				vfmt = &dev_buf->fmt.fmt.pix_mp.plane_fmt[i];
 				bfmt =

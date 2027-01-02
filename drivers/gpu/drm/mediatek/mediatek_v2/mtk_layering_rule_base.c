@@ -1651,6 +1651,12 @@ void lye_add_lye_priv_blob(struct mtk_plane_comp_state *comp_state,
 
 	blob = drm_property_create_blob(
 		drm_dev, sizeof(struct mtk_plane_comp_state), comp_state);
+	if (IS_ERR(blob)) {
+		DDPPR_ERR("[%s] create plane blob failed: %ld\n",
+			  __func__, PTR_ERR(blob));
+		lyeblob_ids->lye_plane_blob_id[disp_idx][plane_idx] = 0;
+		return;
+	}
 	lyeblob_ids->lye_plane_blob_id[disp_idx][plane_idx] = blob->base.id;
 }
 
@@ -2337,7 +2343,13 @@ void lye_add_blob_ids(struct drm_mtk_layering_info *l_info,
 	lyeblob_ids->lye_idx = l_rule_info->hrt_idx;
 	lyeblob_ids->frame_weight = l_info->hrt_weight;
 	lyeblob_ids->hrt_num = l_info->hrt_num;
-	lyeblob_ids->ddp_blob_id = blob->base.id;
+	if (IS_ERR(blob)) {
+		DDPPR_ERR("[%s] create ddp blob failed: %ld\n",
+			  __func__, PTR_ERR(blob));
+		lyeblob_ids->ddp_blob_id = 0;
+	} else {
+		lyeblob_ids->ddp_blob_id = blob->base.id;
+	}
 	lyeblob_ids->ref_cnt = crtc_num;
 	lyeblob_ids->ref_cnt_mask = crtc_mask;
 	lyeblob_ids->free_cnt_mask = crtc_mask;

@@ -408,15 +408,14 @@ static int mtk_mraw_set_fmt(struct v4l2_subdev *sd,
 
 	req = media_request_get_by_fd(&cam->media_dev,
 				v4l2_subdev_format_request_fd(fmt));
-	if (req) {
-		cam_req = to_mtk_cam_req(req);
-		dev_info(cam->dev, "sd:%s pad:%d pending success, req fd(%d)\n",
-			sd->name, fmt->pad, v4l2_subdev_format_request_fd(fmt));
-	} else {
+	if (IS_ERR(req)) {
 		dev_info(cam->dev, "sd:%s pad:%d pending failed, req fd(%d) invalid\n",
 			sd->name, fmt->pad, v4l2_subdev_format_request_fd(fmt));
 		return -EINVAL;
 	}
+	cam_req = to_mtk_cam_req(req);
+	dev_info(cam->dev, "sd:%s pad:%d pending success, req fd(%d)\n",
+		sd->name, fmt->pad, v4l2_subdev_format_request_fd(fmt));
 
 	stream_data = mtk_cam_req_get_s_data_no_chk(cam_req, pipe->id, 0);
 	stream_data->pad_fmt_update |= (1 << fmt->pad);
