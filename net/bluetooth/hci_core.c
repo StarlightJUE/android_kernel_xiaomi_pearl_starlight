@@ -3432,9 +3432,13 @@ static int hci_suspend_notifier(struct notifier_block *nb, unsigned long action,
 		container_of(nb, struct hci_dev, suspend_notifier);
 	int ret = 0;
 	u8 state = BT_RUNNING;
+	bool powering_down;
 
 	/* If powering down, wait for completion. */
-	if (mgmt_powering_down(hdev)) {
+	hci_dev_lock(hdev);
+	powering_down = mgmt_powering_down(hdev);
+	hci_dev_unlock(hdev);
+	if (powering_down) {
 		set_bit(SUSPEND_POWERING_DOWN, hdev->suspend_tasks);
 		ret = hci_suspend_wait_event(hdev);
 		if (ret)
