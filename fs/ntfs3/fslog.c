@@ -757,6 +757,56 @@ static bool check_rstbl(const struct RESTART_TABLE *rt, size_t bytes)
 	return true;
 }
 
+static bool check_dp_table(const struct RESTART_TABLE *rt, bool is_v0)
+{
+	u16 rsize = le16_to_cpu(rt->size);
+	u16 ne = le16_to_cpu(rt->used);
+	u16 i;
+
+	if (rsize < (is_v0 ? sizeof(struct DIR_PAGE_ENTRY_32)
+			   : sizeof(struct DIR_PAGE_ENTRY))) {
+		return false;
+	}
+
+	for (i = 0; i < ne; i++) {
+		const struct DIR_PAGE_ENTRY *dp = Add2Ptr(
+			rt, i * rsize + sizeof(struct RESTART_TABLE));
+		u32 lcns;
+
+		if (dp->next != RESTART_ENTRY_ALLOCATED_LE)
+			continue;
+
+		lcns = le32_to_cpu(dp->lcns_follow);
+		if (struct_size(dp, page_lcns, lcns) > rsize)
+			return false;
+		if (is_v0) {
+			size_t src_sz = offsetof(struct DIR_PAGE_ENTRY_32,
+						 vcn_low) +
+					2 * sizeof(u64) +
+					(size_t)lcns * sizeof(u64);
+
+			if (src_sz > rsize)
+				return false;
+		}
+	}
+
+	return true;
+}
+
+static inline bool dp_range_ok(const struct DIR_PAGE_ENTRY *dp,
+			       u64 target_vcn, u32 count)
+{
+	u64 dp_vcn = le64_to_cpu(dp->vcn);
+	u32 lcns = le32_to_cpu(dp->lcns_follow);
+	u64 j;
+
+	if (target_vcn < dp_vcn)
+		return false;
+
+	j = target_vcn - dp_vcn;
+	return j <= lcns && count <= lcns - j;
+}
+
 /*
  * free_rsttbl_idx - Free a previously allocated index a Restart Table.
  */
@@ -3431,6 +3481,17 @@ move_data:
 
 		e1 = Add2Ptr(attr, le16_to_cpu(lrh->attr_off));
 		esize = le16_to_cpu(e1->size);
+		{
+			u32 hdr_off = PtrOffset(attr, hdr);
+
+			if (!esize || aoff < hdr_off || aoff - hdr_off > used ||
+			    esize > used - (aoff - hdr_off) ||
+			    esize > le32_to_cpu(attr->res.data_size) ||
+			    esize > le32_to_cpu(hdr->total) ||
+			    esize > le32_to_cpu(attr->size)) {
+				goto dirty_vol;
+			}
+		}
 		e2 = Add2Ptr(e1, esize);
 
 		memmove(e1, e2, PtrOffset(e2, Add2Ptr(hdr, used)));
@@ -3484,8 +3545,12 @@ move_data:
 		}
 
 		e = Add2Ptr(attr, le16_to_cpu(lrh->attr_off));
+		esize = le16_to_cpu(e->size);
+		data_off = le16_to_cpu(e->view.data_off);
+		if (data_off > esize || dlen > esize - data_off)
+			goto dirty_vol;
 
-		memmove(Add2Ptr(e, le16_to_cpu(e->view.data_off)), data, dlen);
+		memmove(Add2Ptr(e, data_off), data, dlen);
 
 		mi->dirty = true;
 		break;
@@ -3557,9 +3622,15 @@ move_data:
 			goto dirty_vol;
 		}
 
+		used = le32_to_cpu(hdr->used);
+		if (!esize || aoff < offsetof(struct INDEX_BUFFER, ihdr) ||
+		    aoff - offsetof(struct INDEX_BUFFER, ihdr) > used ||
+		    esize > used - (aoff - offsetof(struct INDEX_BUFFER, ihdr))) {
+			goto dirty_vol;
+		}
+
 		e1 = Add2Ptr(e, esize);
 		nsize = esize;
-		used = le32_to_cpu(hdr->used);
 
 		memmove(e, e1, PtrOffset(e1, Add2Ptr(hdr, used)));
 
@@ -3679,7 +3750,12 @@ move_data:
 			goto dirty_vol;
 		}
 
-		memmove(Add2Ptr(e, le16_to_cpu(e->view.data_off)), data, dlen);
+		esize = le16_to_cpu(e->size);
+		data_off = le16_to_cpu(e->view.data_off);
+		if (data_off > esize || dlen > esize - data_off)
+			goto dirty_vol;
+
+		memmove(Add2Ptr(e, data_off), data, dlen);
 
 		a_dirty = true;
 		ntfs_fix_pre_write(&ib->rhdr, bytes);
@@ -4197,7 +4273,7 @@ check_dirty_page_table:
 	t32 = rec_len - t16;
 
 	/* Now check that this is a valid restart table. */
-	if (!check_rstbl(rt, t32)) {
+	if (!check_rstbl(rt, t32) || !check_dp_table(rt, !rst->major_ver)) {
 		err = -EINVAL;
 		goto out;
 	}
@@ -4517,6 +4593,10 @@ copy_lcns:
 		 * whole routine a loop, case Lcns do not fit below.
 		 */
 		t16 = le16_to_cpu(lrh->lcns_follow);
+		if (!dp_range_ok(dp, le64_to_cpu(lrh->target_vcn), t16)) {
+			err = -EINVAL;
+			goto out;
+		}
 		for (i = 0; i < t16; i++) {
 			size_t j = (size_t)(le64_to_cpu(lrh->target_vcn) -
 					    le64_to_cpu(dp->vcn));
@@ -4931,6 +5011,11 @@ find_dirty_page:
 
 	/* Shorten length by any Lcns which were deleted. */
 	saved_len = dlen;
+
+	if (!dp_range_ok(dp, vcn, le16_to_cpu(lrh->lcns_follow))) {
+		err = -EINVAL;
+		goto out;
+	}
 
 	for (i = le16_to_cpu(lrh->lcns_follow); i; i--) {
 		size_t j;

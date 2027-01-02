@@ -237,7 +237,8 @@ static inline ssize_t decompress_chunk(u8 *unc, u8 *unc_end, const u8 *cmpr,
 	/* Do decompression until pointers are inside range. */
 	while (up < unc_end && cmpr < cmpr_end) {
 		/* Correct index */
-		while (unc + s_max_off[index] < up)
+		while (index < ARRAY_SIZE(s_max_off) - 1 &&
+		       unc + s_max_off[index] < up)
 			index += 1;
 
 		/* Check the current flag for zero. */
@@ -382,9 +383,15 @@ ssize_t decompress_lznt(const void *cmpr, size_t cmpr_size, void *unc,
 
 		/* First make sure the chunk contains compressed data. */
 		if (chunk_hdr & 0x8000) {
+			u8 *chunk_unc_end =
+				unc_chunk < unc_end &&
+						unc_end - unc_chunk >
+							LZNT_CHUNK_SIZE
+					? unc_chunk + LZNT_CHUNK_SIZE
+					: unc_end;
 			/* Decompress a chunk and return if we get an error. */
 			ssize_t err =
-				decompress_chunk(unc_chunk, unc_end,
+				decompress_chunk(unc_chunk, chunk_unc_end,
 						 cmpr_chunk + sizeof(chunk_hdr),
 						 cmpr_chunk + cmpr_use);
 			if (err < 0)

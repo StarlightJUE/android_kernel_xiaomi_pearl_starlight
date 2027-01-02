@@ -173,6 +173,9 @@ next_attr:
 			goto out;
 
 		fname = Add2Ptr(attr, roff);
+		if (fname->name_len * sizeof(short) >
+		    rsize - offsetof(struct ATTR_FILE_NAME, name))
+			goto out;
 		if (fname->type == FILE_NAME_DOS)
 			goto next_attr;
 

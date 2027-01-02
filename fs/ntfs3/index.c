@@ -559,15 +559,24 @@ static const struct NTFS_DE *hdr_find_split(const struct INDEX_HDR *hdr)
 {
 	size_t o;
 	const struct NTFS_DE *e = hdr_first_de(hdr);
-	u32 used_2 = le32_to_cpu(hdr->used) >> 1;
+	u32 used = le32_to_cpu(hdr->used);
+	u32 de_off = le32_to_cpu(hdr->de_off);
+	u32 used_2 = used >> 1;
 	u16 esize;
 
 	if (!e || de_is_last(e))
 		return NULL;
 
 	esize = le16_to_cpu(e->size);
-	for (o = le32_to_cpu(hdr->de_off) + esize; o < used_2; o += esize) {
+	if (esize < sizeof(struct NTFS_DE) || de_off > used ||
+	    esize > used - de_off)
+		return NULL;
+
+	for (o = de_off + esize; o < used_2; o += esize) {
 		const struct NTFS_DE *p = e;
+
+		if (o >= used || used - o < sizeof(struct NTFS_DE))
+			return NULL;
 
 		e = Add2Ptr(hdr, o);
 
@@ -576,6 +585,8 @@ static const struct NTFS_DE *hdr_find_split(const struct INDEX_HDR *hdr)
 			return p;
 
 		esize = le16_to_cpu(e->size);
+		if (esize < sizeof(struct NTFS_DE) || esize > used - o)
+			return NULL;
 	}
 
 	return e;
@@ -1721,6 +1732,16 @@ indx_insert_into_buffer(struct ntfs_index *indx, struct ntfs_inode *ni,
 		return -EINVAL;
 
 	sp_size = le16_to_cpu(sp->size);
+	{
+		u32 used1 = le32_to_cpu(hdr1->used);
+		u32 de_off = le32_to_cpu(hdr1->de_off);
+		u32 sp_off = PtrOffset(hdr1, sp);
+
+		if (sp_off < de_off || sp_off > used1 ||
+		    sp_size < sizeof(struct NTFS_DE) ||
+		    sp_size > used1 - sp_off)
+			return -EINVAL;
+	}
 	up_e = kmalloc(sp_size + sizeof(u64), GFP_NOFS);
 	if (!up_e)
 		return -ENOMEM;
