@@ -538,26 +538,44 @@ static void rndis_command_complete(struct usb_ep *ep, struct usb_request *req)
 	cdev = rndis->port.func.config->cdev;
 
 	/* received RNDIS command from USB_CDC_SEND_ENCAPSULATED_COMMAND */
-//	spin_lock(&dev->lock);
+	if (req->actual < 12 || req->actual > req->length) {
+		pr_err("RNDIS command invalid length %u/%u\n",
+			req->actual, req->length);
+		spin_unlock(&rndis_lock);
+		return;
+	}
+	buf = (rndis_init_msg_type *)req->buf;
+	if (le32_to_cpu(buf->MessageLength) > req->actual) {
+		pr_err("RNDIS command truncated %u/%u\n",
+			le32_to_cpu(buf->MessageLength), req->actual);
+		spin_unlock(&rndis_lock);
+		return;
+	}
+
 	status = mtk_rndis_msg_parser(rndis->params, (u8 *) req->buf);
 	if (status < 0)
 		pr_err("RNDIS command error %d, %d/%d\n",
 			status, req->actual, req->length);
 
-	buf = (rndis_init_msg_type *)req->buf;
+	if (req->actual >= sizeof(*buf) &&
+	    le32_to_cpu(buf->MessageType) == RNDIS_MSG_INIT) {
+		u32 max_xfer = le32_to_cpu(buf->MaxTransferSize);
+		u32 max_limit = max_t(u32, rndis->port.dl_max_pkts_per_xfer, 1) *
+				(ETH_DATA_LEN + sizeof(struct ethhdr) +
+				 sizeof(struct rndis_packet_msg_type) + 22);
 
-	if (buf->MessageType == RNDIS_MSG_INIT) {
-		if (buf->MaxTransferSize > 2048) {
+		if (max_xfer > 2048) {
+			max_xfer = min(max_xfer, max_limit);
 			rndis->port.multi_pkt_xfer = 1;
-			rndis->port.dl_max_transfer_len = buf->MaxTransferSize;
+			rndis->port.dl_max_transfer_len = max_xfer;
 			spin_unlock(&rndis_lock);
 			gether_update_dl_max_xfer_size(&rndis->port,
 					rndis->port.dl_max_transfer_len);
 			spin_lock(&rndis_lock);
 		} else
 			rndis->port.multi_pkt_xfer = 0;
-		pr_info("%s: MaxTransferSize: %d : Multi_pkt_txr: %s\n",
-				__func__, buf->MaxTransferSize,
+		pr_info("%s: MaxTransferSize: %u : Multi_pkt_txr: %s\n",
+				__func__, max_xfer,
 				rndis->port.multi_pkt_xfer ? "enabled" :
 							    "disabled");
 		if (rndis_dl_max_pkt_per_xfer <= 1)

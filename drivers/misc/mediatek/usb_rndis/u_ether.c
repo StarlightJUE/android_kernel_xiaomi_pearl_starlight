@@ -754,6 +754,9 @@ static netdev_tx_t eth_start_xmit(struct sk_buff *skb,
 	struct usb_ep		*in = NULL;
 	u16			cdc_filter = 0;
 	bool			multi_pkt_xfer = false;
+	bool			supports_multi_frame = false;
+	bool			is_fixed = false;
+	u32			fixed_in_len = 0;
 	uint32_t		max_size = 0;
 	static unsigned long okCnt, busyCnt;
 	static DEFINE_RATELIMIT_STATE(ratelimit1, 1 * HZ, 2);
@@ -808,6 +811,9 @@ static netdev_tx_t eth_start_xmit(struct sk_buff *skb,
 		in = dev->port_usb->in_ep;
 		cdc_filter = dev->port_usb->cdc_filter;
 		multi_pkt_xfer = dev->port_usb->multi_pkt_xfer;
+		supports_multi_frame = dev->port_usb->supports_multi_frame;
+		is_fixed = dev->port_usb->is_fixed;
+		fixed_in_len = dev->port_usb->fixed_in_len;
 		max_size = dev->dl_max_xfer_size;
 	} else {
 		in = NULL;
@@ -915,7 +921,7 @@ static netdev_tx_t eth_start_xmit(struct sk_buff *skb,
 	spin_unlock_irqrestore(&dev->lock, flags);
 
 	if (!skb) {
-		if (!dev->port_usb->supports_multi_frame)
+		if (!supports_multi_frame)
 			dev->net->stats.tx_dropped++;
 		/* no error code for dropped packets */
 		U_ETHER_DBG("%s - skb dropped\n", __func__);
@@ -923,15 +929,37 @@ static netdev_tx_t eth_start_xmit(struct sk_buff *skb,
 	}
 
 	if (multi_pkt_xfer) {
+		unsigned int hdr_len;
+		unsigned int linear_len;
+		bool hdr_ok = false;
+
 		U_ETHER_DBG("req->length:%d header_len:%u\n"
 				" skb->len:%d skb->data_len:%d\n",
 				req->length, dev->header_len,
 				skb->len, skb->data_len);
-		/* Add RNDIS Header */
-		memcpy(req->buf + req->length, dev->port_usb->header,
-						dev->header_len);
-		/* Increment req length by header size */
-		req->length += dev->header_len;
+		if (!req->buf || !dev->tx_req_bufsize ||
+		    req->length > dev->tx_req_bufsize) {
+			dev_kfree_skb_any(skb);
+			dev->net->stats.tx_dropped++;
+			return NETDEV_TX_OK;
+		}
+		/* Add RNDIS Header safely under dev->lock */
+		spin_lock_irqsave(&dev->lock, flags);
+		hdr_len = dev->header_len;
+		if (dev->port_usb && dev->port_usb->header &&
+		    hdr_len <= dev->tx_req_bufsize - req->length &&
+		    skb->len <= dev->tx_req_bufsize - req->length - hdr_len) {
+			memcpy(req->buf + req->length, dev->port_usb->header,
+			       hdr_len);
+			req->length += hdr_len;
+			hdr_ok = true;
+		}
+		spin_unlock_irqrestore(&dev->lock, flags);
+		if (!hdr_ok) {
+			dev_kfree_skb_any(skb);
+			dev->net->stats.tx_dropped++;
+			return NETDEV_TX_OK;
+		}
 		/* Copy received IP data from SKB */
 
 		if (net->features & NETIF_F_GSO) {
@@ -940,16 +968,33 @@ static netdev_tx_t eth_start_xmit(struct sk_buff *skb,
 		}
 
 		if (frag_cnt == 0) {
+			if (skb->len > dev->tx_req_bufsize - req->length) {
+				dev_kfree_skb_any(skb);
+				dev->net->stats.tx_dropped++;
+				return NETDEV_TX_OK;
+			}
 			memcpy(req->buf + req->length, skb->data, skb->len);
 			/* Increment req length by skb data length */
 			req->length += skb->len;
 		} else {
-			memcpy(req->buf + req->length, skb->data, skb->len - skb->data_len);
-			req->length += skb->len - skb->data_len;
+			linear_len = skb->len - skb->data_len;
+			if (linear_len > dev->tx_req_bufsize - req->length) {
+				dev_kfree_skb_any(skb);
+				dev->net->stats.tx_dropped++;
+				return NETDEV_TX_OK;
+			}
+			memcpy(req->buf + req->length, skb->data, linear_len);
+			req->length += linear_len;
 
 			for (frag_idx = 0; frag_idx < frag_cnt; frag_idx++) {
 				frag = pinfo->frags + frag_idx;
 				frag_data_len = skb_frag_size(frag);
+				if (frag_data_len >
+				    dev->tx_req_bufsize - req->length) {
+					dev_kfree_skb_any(skb);
+					dev->net->stats.tx_dropped++;
+					return NETDEV_TX_OK;
+				}
 				frag_data_addr = skb_frag_address(frag);
 
 				memcpy(req->buf + req->length, frag_data_addr, frag_data_len);
@@ -985,8 +1030,8 @@ static netdev_tx_t eth_start_xmit(struct sk_buff *skb,
 
 
 	/* NCM requires no zlp if transfer is dwNtbInMaxSize */
-	if (dev->port_usb->is_fixed &&
-	    length == dev->port_usb->fixed_in_len &&
+	if (is_fixed &&
+	    length == fixed_in_len &&
 	    (length % in->maxpacket) == 0)
 		req->zero = 0;
 	else
@@ -1491,8 +1536,16 @@ void gether_update_dl_max_xfer_size(struct gether *link, uint32_t s)
 {
 	struct eth_dev		*dev = link->ioport;
 	unsigned long flags;
+	u32 max_buf;
+
+	if (!dev)
+		return;
 
 	spin_lock_irqsave(&dev->lock, flags);
+	max_buf = dev->dl_max_pkts_per_xfer *
+		(dev->net->mtu + sizeof(struct ethhdr) + 44 + 22);
+	if (max_buf && s > max_buf)
+		s = max_buf;
 	dev->dl_max_xfer_size = s;
 	spin_unlock_irqrestore(&dev->lock, flags);
 }
@@ -1635,6 +1688,10 @@ void mtk_gether_disconnect(struct gether *link)
 	if (!dev)
 		return;
 
+	spin_lock(&dev->lock);
+	dev->port_usb = NULL;
+	spin_unlock(&dev->lock);
+
 	U_ETHER_DBG("\n");
 
 	rndis_test_rx_usb_in = 0;
@@ -1700,10 +1757,6 @@ void mtk_gether_disconnect(struct gether *link)
 	dev->header_len = 0;
 	dev->unwrap = NULL;
 	dev->wrap = NULL;
-
-	spin_lock(&dev->lock);
-	dev->port_usb = NULL;
-	spin_unlock(&dev->lock);
 }
 EXPORT_SYMBOL_GPL(mtk_gether_disconnect);
 

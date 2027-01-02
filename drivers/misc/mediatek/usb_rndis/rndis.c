@@ -196,13 +196,8 @@ static int gen_ndis_query_resp(struct rndis_params *params, u32 OID, u8 *buf,
 
 	if (buf_len && rndis_debug > 1) {
 		pr_debug("query OID %08x value, len %d:\n", OID, buf_len);
-		for (i = 0; i < buf_len; i += 16) {
-			pr_debug("%03d: %08x %08x %08x %08x\n", i,
-				get_unaligned_le32(&buf[i]),
-				get_unaligned_le32(&buf[i + 4]),
-				get_unaligned_le32(&buf[i + 8]),
-				get_unaligned_le32(&buf[i + 12]));
-		}
+		print_hex_dump_debug("rndis_q: ", DUMP_PREFIX_OFFSET, 16, 4,
+				     buf, buf_len, false);
 	}
 
 	/* response goes here, right after the header */
@@ -506,7 +501,7 @@ static int gen_ndis_set_resp(struct rndis_params *params, u32 OID,
 			     u8 *buf, u32 buf_len, rndis_resp_t *r)
 {
 	rndis_set_cmplt_type *resp;
-	int i, retval = -ENOTSUPP;
+	int retval = -ENOTSUPP;
 
 	if (!r)
 		return -ENOMEM;
@@ -516,13 +511,8 @@ static int gen_ndis_set_resp(struct rndis_params *params, u32 OID,
 
 	if (buf_len && rndis_debug > 1) {
 		pr_debug("set OID %08x value, len %d:\n", OID, buf_len);
-		for (i = 0; i < buf_len; i += 16) {
-			pr_debug("%03d: %08x %08x %08x %08x\n", i,
-				get_unaligned_le32(&buf[i]),
-				get_unaligned_le32(&buf[i + 4]),
-				get_unaligned_le32(&buf[i + 8]),
-				get_unaligned_le32(&buf[i + 12]));
-		}
+		print_hex_dump_debug("rndis_s: ", DUMP_PREFIX_OFFSET, 16, 4,
+				     buf, buf_len, false);
 	}
 
 	if (rndis_debug)
@@ -537,6 +527,8 @@ static int gen_ndis_set_resp(struct rndis_params *params, u32 OID,
 		 *	PROMISCUOUS, DIRECTED,
 		 *	MULTICAST, ALL_MULTICAST, BROADCAST
 		 */
+		if (buf_len < 4)
+			return -EINVAL;
 		*params->filter = (u16)get_unaligned_le32(buf);
 		pr_debug("%s: RNDIS_OID_GEN_CURRENT_PACKET_FILTER %08x\n",
 			__func__, *params->filter);
@@ -618,12 +610,25 @@ static int rndis_init_response(struct rndis_params *params,
 static int rndis_query_response(struct rndis_params *params,
 				rndis_query_msg_type *buf)
 {
+	u32 MsgLength, BufLength, BufOffset;
 	rndis_query_cmplt_type *resp;
 	rndis_resp_t *r;
 
 	/* pr_debug("%s: OID = %08X\n", __func__, cpu_to_le32(buf->OID)); */
 	if (!params->dev)
 		return -ENOTSUPP;
+
+	MsgLength = le32_to_cpu(buf->MessageLength);
+	BufLength = le32_to_cpu(buf->InformationBufferLength);
+	BufOffset = le32_to_cpu(buf->InformationBufferOffset);
+	if ((BufLength > RNDIS_MAX_TOTAL_SIZE) ||
+	    (BufOffset > RNDIS_MAX_TOTAL_SIZE) ||
+	    (BufOffset + 8 >= RNDIS_MAX_TOTAL_SIZE) ||
+	    (BufLength > RNDIS_MAX_TOTAL_SIZE - (BufOffset + 8)) ||
+	    (MsgLength < sizeof(*buf)) ||
+	    (MsgLength > RNDIS_MAX_TOTAL_SIZE) ||
+	    (BufOffset + 8 + BufLength > MsgLength))
+		return -EINVAL;
 
 	/*
 	 * we need more memory:
@@ -643,10 +648,8 @@ static int rndis_query_response(struct rndis_params *params,
 	resp->RequestID = buf->RequestID; /* Still LE in msg buffer */
 
 	if (gen_ndis_query_resp(params, le32_to_cpu(buf->OID),
-			le32_to_cpu(buf->InformationBufferOffset)
-					+ 8 + (u8 *)buf,
-			le32_to_cpu(buf->InformationBufferLength),
-			r)) {
+				BufOffset + 8 + (u8 *)buf,
+				BufLength, r)) {
 		/* OID not supported */
 		resp->Status = cpu_to_le32(RNDIS_STATUS_NOT_SUPPORTED);
 		resp->MessageLength = cpu_to_le32(sizeof *resp);
@@ -662,9 +665,21 @@ static int rndis_query_response(struct rndis_params *params,
 static int rndis_set_response(struct rndis_params *params,
 				rndis_set_msg_type *buf)
 {
-	u32 BufLength, BufOffset;
+	u32 MsgLength, BufLength, BufOffset;
 	rndis_set_cmplt_type *resp;
 	rndis_resp_t *r;
+
+	MsgLength = le32_to_cpu(buf->MessageLength);
+	BufLength = le32_to_cpu(buf->InformationBufferLength);
+	BufOffset = le32_to_cpu(buf->InformationBufferOffset);
+	if ((BufLength > RNDIS_MAX_TOTAL_SIZE) ||
+	    (BufOffset > RNDIS_MAX_TOTAL_SIZE) ||
+	    (BufOffset + 8 >= RNDIS_MAX_TOTAL_SIZE) ||
+	    (BufLength > RNDIS_MAX_TOTAL_SIZE - (BufOffset + 8)) ||
+	    (MsgLength < sizeof(*buf)) ||
+	    (MsgLength > RNDIS_MAX_TOTAL_SIZE) ||
+	    (BufOffset + 8 + BufLength > MsgLength))
+		return -EINVAL;
 
 	r = rndis_add_response(params, sizeof(rndis_set_cmplt_type));
 	if (!r) {
@@ -672,9 +687,6 @@ static int rndis_set_response(struct rndis_params *params,
 		return -ENOMEM;
 	}
 	resp = (rndis_set_cmplt_type *)r->buf;
-
-	BufLength = le32_to_cpu(buf->InformationBufferLength);
-	BufOffset = le32_to_cpu(buf->InformationBufferOffset);
 
 #ifdef	VERBOSE_DEBUG
 	pr_debug("%s: Length: %d\n", __func__, BufLength);
@@ -1174,8 +1186,9 @@ int mtk_rndis_rm_hdr(struct gether *port,
 		data_offset = le32_to_cpu(hdr->DataOffset);
 		data_len = le32_to_cpu(hdr->DataLength);
 
-		if (skb->len < msg_len ||
-				((data_offset + data_len + 8) > msg_len)) {
+		if (msg_len < sizeof(*hdr) || skb->len < msg_len ||
+		    data_offset > msg_len - 8 ||
+		    data_len > msg_len - 8 - data_offset) {
 			pr_info("invalid rndis message: %d/%d/%d/%d, len:%d\n",
 					le32_to_cpu(hdr->MessageType),
 					msg_len, data_offset,
@@ -1192,9 +1205,12 @@ int mtk_rndis_rm_hdr(struct gether *port,
 			return -EINVAL;
 		}
 
-		skb_pull(skb, data_offset + 8);
+		if (!skb_pull(skb, data_offset + 8)) {
+			dev_kfree_skb_any(skb);
+			return -EINVAL;
+		}
 
-		if (msg_len == skb->len) {
+		if (skb->len == msg_len - (data_offset + 8)) {
 			skb_trim(skb, data_len);
 			break;
 		}
@@ -1206,7 +1222,12 @@ int mtk_rndis_rm_hdr(struct gether *port,
 			return -ENOMEM;
 		}
 
-		skb_pull(skb, msg_len - sizeof(*hdr));
+		if (msg_len > data_offset + 8 &&
+		    !skb_pull(skb, msg_len - (data_offset + 8))) {
+			dev_kfree_skb_any(skb2);
+			dev_kfree_skb_any(skb);
+			return -EINVAL;
+		}
 		skb_trim(skb2, data_len);
 		skb_queue_tail(list, skb2);
 
