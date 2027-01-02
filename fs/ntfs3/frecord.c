@@ -2416,11 +2416,16 @@ int ni_read_frame(struct ntfs_inode *ni, u64 frame_vbo, struct page **pages,
 
 	if (!attr->non_res) {
 		u32 data_size = le32_to_cpu(attr->res.data_size);
+		const u8 *data = resident_data_ex(attr, data_size);
 
+		if (!data) {
+			err = -EINVAL;
+			goto out1;
+		}
 		memset(frame_mem, 0, frame_size);
 		if (frame_vbo < data_size) {
 			ondisk_size = data_size - frame_vbo;
-			memcpy(frame_mem, resident_data(attr) + frame_vbo,
+			memcpy(frame_mem, data + frame_vbo,
 			       min(ondisk_size, frame_size));
 		}
 		err = 0;
@@ -2478,6 +2483,10 @@ int ni_read_frame(struct ntfs_inode *ni, u64 frame_vbo, struct page **pages,
 			}
 		}
 
+		if (!ni->vfs_inode.i_size) {
+			err = -EINVAL;
+			goto out2;
+		}
 		frames = (ni->vfs_inode.i_size - 1) >> frame_bits;
 
 		err = attr_wof_frame_info(ni, attr, run, frame64, frames,
@@ -2486,9 +2495,15 @@ int ni_read_frame(struct ntfs_inode *ni, u64 frame_vbo, struct page **pages,
 			goto out2;
 
 		if (frame64 == frames) {
+			u64 asz = attr_size(attr);
+
+			if (vbo_data > asz) {
+				err = -EINVAL;
+				goto out2;
+			}
 			unc_size = 1 + ((ni->vfs_inode.i_size - 1) &
 					(frame_size - 1));
-			ondisk_size = attr_size(attr) - vbo_data;
+			ondisk_size = asz - vbo_data;
 		} else {
 			unc_size = frame_size;
 		}
@@ -2499,14 +2514,17 @@ int ni_read_frame(struct ntfs_inode *ni, u64 frame_vbo, struct page **pages,
 		}
 
 		if (!attr->non_res) {
-			if (vbo_data + ondisk_size >
-			    le32_to_cpu(attr->res.data_size)) {
+			u32 rsize = le32_to_cpu(attr->res.data_size);
+			const u8 *rdata = resident_data_ex(attr, rsize);
+
+			if (!rdata || vbo_data > rsize ||
+			    ondisk_size > rsize - vbo_data) {
 				err = -EINVAL;
 				goto out1;
 			}
 
 			err = decompress_lzx_xpress(
-				sbi, Add2Ptr(resident_data(attr), vbo_data),
+				sbi, Add2Ptr(rdata, vbo_data),
 				ondisk_size, frame_mem, unc_size, frame_size);
 			goto out1;
 		}
@@ -2648,8 +2666,12 @@ out:
 	for (i = 0; i < pages_per_frame; i++) {
 		pg = pages[i];
 		kunmap(pg);
-		ClearPageError(pg);
-		SetPageUptodate(pg);
+		if (!err) {
+			ClearPageError(pg);
+			SetPageUptodate(pg);
+		} else {
+			SetPageError(pg);
+		}
 	}
 
 	return err;

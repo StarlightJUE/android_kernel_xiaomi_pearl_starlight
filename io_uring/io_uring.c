@@ -10366,7 +10366,7 @@ static __cold bool io_uring_allowed(void)
 			return true;
 		group = READ_ONCE(sysctl_io_uring_group);
 		if (group != -1) {
-			kgid_t io_uring_gid = make_kgid(current_user_ns(), group);
+			kgid_t io_uring_gid = make_kgid(&init_user_ns, group);
 
 			if (gid_valid(io_uring_gid) && in_group_p(io_uring_gid))
 				return true;

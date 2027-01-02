@@ -36,6 +36,52 @@ static inline size_t packed_ea_size(const struct EA_FULL *ea)
 	       offsetof(struct EA_FULL, flags);
 }
 
+static inline bool ea_entry_valid(const struct EA_FULL *ea_all, u32 bytes,
+				  u32 off, u32 *next_off_out)
+{
+	const struct EA_FULL *ea;
+	u32 rem, need, ea_sz, next_off;
+
+	if (off >= bytes)
+		return false;
+
+	rem = bytes - off;
+	if (rem < offsetof(struct EA_FULL, name))
+		return false;
+
+	ea = Add2Ptr(ea_all, off);
+	/* Minimum payload: name + NUL + value. */
+	need = offsetof(struct EA_FULL, name) + 1;
+	if (rem < need || ea->name_len > rem - need)
+		return false;
+	need += ea->name_len;
+	if (le16_to_cpu(ea->elength) > rem - need)
+		return false;
+	need += le16_to_cpu(ea->elength);
+
+	if (ea->size) {
+		ea_sz = le32_to_cpu(ea->size);
+		if (ea_sz < need)
+			return false;
+	} else {
+		size_t aligned = ALIGN(need, 4);
+
+		if (aligned > rem)
+			return false;
+		ea_sz = aligned;
+	}
+
+	if (!ea_sz || ea_sz > rem)
+		return false;
+
+	if (check_add_overflow(off, ea_sz, &next_off))
+		return false;
+
+	if (next_off_out)
+		*next_off_out = next_off;
+	return true;
+}
+
 /*
  * find_ea
  *
@@ -50,12 +96,13 @@ static inline bool find_ea(const struct EA_FULL *ea_all, u32 bytes,
 		return false;
 
 	for (;;) {
-		const struct EA_FULL *ea = Add2Ptr(ea_all, *off);
-		u32 next_off = *off + unpacked_ea_size(ea);
+		const struct EA_FULL *ea;
+		u32 next_off;
 
-		if (next_off > bytes)
+		if (!ea_entry_valid(ea_all, bytes, *off, &next_off))
 			return false;
 
+		ea = Add2Ptr(ea_all, *off);
 		if (ea->name_len == name_len &&
 		    !memcmp(ea->name, name, name_len))
 			return true;
@@ -107,6 +154,8 @@ static int ntfs_read_ea(struct ntfs_inode *ni, struct EA_FULL **ea,
 		return -EFBIG;
 
 	/* Allocate memory for packed Ea. */
+	if (add_bytes > SIZE_MAX - size)
+		return -EFBIG;
 	ea_p = kmalloc(size + add_bytes, GFP_NOFS);
 	if (!ea_p)
 		return -ENOMEM;
@@ -175,11 +224,18 @@ static ssize_t ntfs_list_ea(struct ntfs_inode *ni, char *buffer,
 	size = le32_to_cpu(info->size);
 
 	/* Enumerate all xattrs. */
-	for (ret = 0, off = 0; off < size; off += unpacked_ea_size(ea)) {
+	for (ret = 0, off = 0; off < size;) {
+		u32 next_off;
+
+		if (!ea_entry_valid(ea_all, size, off, &next_off)) {
+			err = -EINVAL;
+			goto out;
+		}
 		ea = Add2Ptr(ea_all, off);
 
 		if (buffer) {
-			if (ret + ea->name_len + 1 > bytes_per_buffer) {
+			if (ret > bytes_per_buffer ||
+			    ea->name_len + 1 > bytes_per_buffer - ret) {
 				err = -ERANGE;
 				goto out;
 			}
@@ -189,6 +245,7 @@ static ssize_t ntfs_list_ea(struct ntfs_inode *ni, char *buffer,
 		}
 
 		ret += ea->name_len + 1;
+		off = next_off;
 	}
 
 out:
@@ -246,6 +303,7 @@ static int ntfs_get_ea(struct inode *inode, const char *name, size_t name_len,
 		goto out;
 	}
 
+	/* find_ea() already validated via ea_entry_valid(). */
 	memcpy(buffer, ea->name + ea->name_len + 1, len);
 	err = 0;
 
@@ -972,12 +1030,29 @@ void ntfs_get_wsl_perm(struct inode *inode)
 			sizeof(value[1]), &sz) == sizeof(value[1]) &&
 	    ntfs_get_ea(inode, "$LXMOD", sizeof("$LXMOD") - 1, &value[2],
 			sizeof(value[2]), &sz) == sizeof(value[2])) {
+		umode_t old_mode = inode->i_mode;
+		umode_t new_mode = le32_to_cpu(value[2]);
+
 		i_uid_write(inode, (uid_t)le32_to_cpu(value[0]));
 		i_gid_write(inode, (gid_t)le32_to_cpu(value[1]));
-		inode->i_mode = le32_to_cpu(value[2]);
 
-		if (ntfs_get_ea(inode, "$LXDEV", sizeof("$$LXDEV") - 1,
-				&value[0], sizeof(value),
+		/*
+		 * Reject illegal S_IFMT transitions that would confuse the
+		 * ni->file / ni->dir union in ntfs_read_mft().  Only allow
+		 * S_IFREG -> special node/symlink; never toggle S_IFDIR.
+		 */
+		if ((new_mode & S_IFMT) == (old_mode & S_IFMT) ||
+		    (S_ISREG(old_mode) &&
+		     (S_ISCHR(new_mode) || S_ISBLK(new_mode) ||
+		      S_ISFIFO(new_mode) || S_ISSOCK(new_mode) ||
+		      S_ISLNK(new_mode)))) {
+			inode->i_mode = new_mode;
+		} else {
+			inode->i_mode = (old_mode & S_IFMT) | (new_mode & 07777);
+		}
+
+		if (ntfs_get_ea(inode, "$LXDEV", sizeof("$LXDEV") - 1,
+				&value[0], sizeof(value[0]),
 				&sz) == sizeof(value[0])) {
 			inode->i_rdev = le32_to_cpu(value[0]);
 		}
@@ -998,6 +1073,10 @@ static const struct xattr_handler ntfs_xattr_handler = {
 };
 
 const struct xattr_handler *ntfs_xattr_handlers[] = {
+#ifdef CONFIG_NTFS3_FS_POSIX_ACL
+	&posix_acl_access_xattr_handler,
+	&posix_acl_default_xattr_handler,
+#endif
 	&ntfs_xattr_handler,
 	NULL,
 };

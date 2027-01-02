@@ -1779,13 +1779,14 @@ bool is_sd_valid(const struct SECURITY_DESCRIPTOR_RELATIVE *sd, u32 len)
 	if (sd_owner) {
 		const struct SID *owner = Add2Ptr(sd, sd_owner);
 
-		if (sd_owner + offsetof(struct SID, SubAuthority) > len)
+		if (sd_owner > len ||
+		    len - sd_owner < offsetof(struct SID, SubAuthority))
 			return false;
 
 		if (owner->Revision != 1)
 			return false;
 
-		if (sd_owner + sid_length(owner) > len)
+		if (sid_length(owner) > len - sd_owner)
 			return false;
 	}
 
@@ -1793,13 +1794,14 @@ bool is_sd_valid(const struct SECURITY_DESCRIPTOR_RELATIVE *sd, u32 len)
 	if (sd_group) {
 		const struct SID *group = Add2Ptr(sd, sd_group);
 
-		if (sd_group + offsetof(struct SID, SubAuthority) > len)
+		if (sd_group > len ||
+		    len - sd_group < offsetof(struct SID, SubAuthority))
 			return false;
 
 		if (group->Revision != 1)
 			return false;
 
-		if (sd_group + sid_length(group) > len)
+		if (sid_length(group) > len - sd_group)
 			return false;
 	}
 
@@ -1807,7 +1809,7 @@ bool is_sd_valid(const struct SECURITY_DESCRIPTOR_RELATIVE *sd, u32 len)
 	if (sd_sacl) {
 		const struct ACL *sacl = Add2Ptr(sd, sd_sacl);
 
-		if (sd_sacl + sizeof(struct ACL) > len)
+		if (sd_sacl > len || len - sd_sacl < sizeof(struct ACL))
 			return false;
 
 		if (!is_acl_valid(sacl, len - sd_sacl))
@@ -1818,7 +1820,7 @@ bool is_sd_valid(const struct SECURITY_DESCRIPTOR_RELATIVE *sd, u32 len)
 	if (sd_dacl) {
 		const struct ACL *dacl = Add2Ptr(sd, sd_dacl);
 
-		if (sd_dacl + sizeof(struct ACL) > len)
+		if (sd_dacl > len || len - sd_dacl < sizeof(struct ACL))
 			return false;
 
 		if (!is_acl_valid(dacl, len - sd_dacl))
@@ -1868,13 +1870,13 @@ int ntfs_security_init(struct ntfs_sb_info *sbi)
 
 	attr = ni_find_attr(ni, NULL, &le, ATTR_ROOT, SDH_NAME,
 			    ARRAY_SIZE(SDH_NAME), NULL, NULL);
-	if (!attr) {
+	if (!attr || attr->non_res) {
 		err = -EINVAL;
 		goto out;
 	}
 
-	root_sdh = resident_data(attr);
-	if (root_sdh->type != ATTR_ZERO ||
+	root_sdh = resident_data_ex(attr, sizeof(struct INDEX_ROOT));
+	if (!root_sdh || root_sdh->type != ATTR_ZERO ||
 	    root_sdh->rule != NTFS_COLLATION_TYPE_SECURITY_HASH) {
 		err = -EINVAL;
 		goto out;
@@ -1886,13 +1888,13 @@ int ntfs_security_init(struct ntfs_sb_info *sbi)
 
 	attr = ni_find_attr(ni, attr, &le, ATTR_ROOT, SII_NAME,
 			    ARRAY_SIZE(SII_NAME), NULL, NULL);
-	if (!attr) {
+	if (!attr || attr->non_res) {
 		err = -EINVAL;
 		goto out;
 	}
 
-	root_sii = resident_data(attr);
-	if (root_sii->type != ATTR_ZERO ||
+	root_sii = resident_data_ex(attr, sizeof(struct INDEX_ROOT));
+	if (!root_sii || root_sii->type != ATTR_ZERO ||
 	    root_sii->rule != NTFS_COLLATION_TYPE_UINT) {
 		err = -EINVAL;
 		goto out;
@@ -1914,7 +1916,9 @@ int ntfs_security_init(struct ntfs_sb_info *sbi)
 	sbi->security.next_id = SECURITY_ID_FIRST;
 	/* Always write new security at the end of bucket. */
 	sbi->security.next_off =
-		ALIGN(sds_size - SecurityDescriptorsBlockSize, 16);
+		sds_size > SecurityDescriptorsBlockSize
+			? ALIGN(sds_size - SecurityDescriptorsBlockSize, 16)
+			: 0;
 
 	off = 0;
 	ne = NULL;

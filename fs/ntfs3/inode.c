@@ -249,7 +249,9 @@ next_attr:
 		if (attr->non_res)
 			goto out;
 
-		root = Add2Ptr(attr, roff);
+		root = resident_data_ex(attr, sizeof(struct INDEX_ROOT));
+		if (!root)
+			goto out;
 		is_root = true;
 
 		if (attr->name_len != ARRAY_SIZE(I30_NAME) ||
@@ -278,6 +280,8 @@ next_attr:
 		if (!is_root || attr->name_len != ARRAY_SIZE(I30_NAME) ||
 		    memcmp(attr_name(attr), I30_NAME, sizeof(I30_NAME)))
 			goto next_attr;
+		if (!attr->non_res || !(ni->ni_flags & NI_FLAG_DIR))
+			goto out;
 
 		inode->i_size = le64_to_cpu(attr->nres.data_size);
 		ni->i_valid = le64_to_cpu(attr->nres.valid_size);
@@ -365,7 +369,11 @@ next_attr:
 	}
 
 attr_unpack_run:
+	if (!attr->non_res)
+		goto out;
 	roff = le16_to_cpu(attr->nres.run_off);
+	if (roff < SIZEOF_NONRESIDENT || roff > asize)
+		goto out;
 
 	t64 = le64_to_cpu(attr->nres.svcn);
 	err = run_unpack_ex(run, sbi, ino, t64, le64_to_cpu(attr->nres.evcn),

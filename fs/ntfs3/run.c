@@ -911,6 +911,8 @@ int run_unpack(struct runs_tree *run, struct ntfs_sb_info *sbi, CLST ino,
 		 */
 		if (size_size > 8)
 			return -EINVAL;
+		if ((size_t)(run_last - run_buf) < size_size)
+			return -EINVAL;
 
 		len = run_unpack_s64(run_buf, size_size, 0);
 		/* Skip size_size. */
@@ -924,6 +926,9 @@ int run_unpack(struct runs_tree *run, struct ntfs_sb_info *sbi, CLST ino,
 		else if (offset_size <= 8) {
 			s64 dlcn;
 
+			if ((size_t)(run_last - run_buf) < offset_size)
+				return -EINVAL;
+
 			/* Initial value of dlcn is -1 or 0. */
 			dlcn = (run_buf[offset_size - 1] & 0x80) ? (s64)-1 : 0;
 			dlcn = run_unpack_s64(run_buf, offset_size, dlcn);
@@ -932,18 +937,29 @@ int run_unpack(struct runs_tree *run, struct ntfs_sb_info *sbi, CLST ino,
 
 			if (!dlcn)
 				return -EINVAL;
-			lcn = prev_lcn + dlcn;
+			if (dlcn > 0) {
+				if (check_add_overflow(prev_lcn, (u64)dlcn,
+						       &lcn))
+					return -EINVAL;
+			} else {
+				u64 abs_dlcn = (u64)0 - (u64)dlcn;
+
+				if (abs_dlcn > prev_lcn)
+					return -EINVAL;
+				lcn = prev_lcn - abs_dlcn;
+			}
 			prev_lcn = lcn;
 		} else
 			return -EINVAL;
 
-		next_vcn = vcn64 + len;
-		/* Check boundary. */
-		if (next_vcn > evcn + 1)
+		if (check_add_overflow(vcn64, len, &next_vcn))
+			return -EINVAL;
+		/* Check boundary (len > 0 guarantees next_vcn >= 1). */
+		if (next_vcn - 1 > evcn)
 			return -EINVAL;
 
 #ifndef CONFIG_NTFS3_64BIT_CLUSTER
-		if (next_vcn > 0x100000000ull || (lcn + len) > 0x100000000ull) {
+		if (next_vcn > 0x100000000ull) {
 			ntfs_err(
 				sbi->sb,
 				"This driver is compiled without CONFIG_NTFS3_64BIT_CLUSTER (like windows driver).\n"
@@ -953,9 +969,26 @@ int run_unpack(struct runs_tree *run, struct ntfs_sb_info *sbi, CLST ino,
 			return -EOPNOTSUPP;
 		}
 #endif
-		if (lcn != SPARSE_LCN64 && lcn + len > sbi->used.bitmap.nbits) {
-			/* LCN range is out of volume. */
-			return -EINVAL;
+		if (lcn != SPARSE_LCN64) {
+			u64 lcn_end;
+
+			if (check_add_overflow(lcn, len, &lcn_end))
+				return -EINVAL;
+#ifndef CONFIG_NTFS3_64BIT_CLUSTER
+			if (lcn_end > 0x100000000ull) {
+				ntfs_err(
+					sbi->sb,
+					"This driver is compiled without CONFIG_NTFS3_64BIT_CLUSTER (like windows driver).\n"
+					"Volume contains 64 bits run: vcn %llx, lcn %llx, len %llx.\n"
+					"Activate CONFIG_NTFS3_64BIT_CLUSTER to process this case",
+					vcn64, lcn, len);
+				return -EOPNOTSUPP;
+			}
+#endif
+			if (lcn_end > sbi->used.bitmap.nbits) {
+				/* LCN range is out of volume. */
+				return -EINVAL;
+			}
 		}
 
 		if (!run)
@@ -1081,16 +1114,24 @@ int run_unpack_ex(struct runs_tree *run, struct ntfs_sb_info *sbi, CLST ino,
  * Return the highest vcn from a mapping pairs array
  * it used while replaying log file.
  */
-int run_get_highest_vcn(CLST vcn, const u8 *run_buf, u64 *highest_vcn)
+int run_get_highest_vcn(CLST vcn, const u8 *run_buf, u32 run_buf_size,
+			u64 *highest_vcn)
 {
 	u64 vcn64 = vcn;
+	const u8 *run_last = run_buf + run_buf_size;
 	u8 size_size;
 
-	while ((size_size = *run_buf & 0xF)) {
+	if (!run_buf_size)
+		return -EINVAL;
+
+	while (run_buf < run_last && (size_size = *run_buf & 0xF)) {
 		u8 offset_size = *run_buf++ >> 4;
 		u64 len;
 
 		if (size_size > 8 || offset_size > 8)
+			return -EINVAL;
+
+		if ((size_t)(run_last - run_buf) < size_size + offset_size)
 			return -EINVAL;
 
 		len = run_unpack_s64(run_buf, size_size, 0);
@@ -1098,13 +1139,17 @@ int run_get_highest_vcn(CLST vcn, const u8 *run_buf, u64 *highest_vcn)
 			return -EINVAL;
 
 		run_buf += size_size + offset_size;
-		vcn64 += len;
+		if (check_add_overflow(vcn64, len, &vcn64))
+			return -EINVAL;
 
 #ifndef CONFIG_NTFS3_64BIT_CLUSTER
 		if (vcn64 > 0x100000000ull)
 			return -EINVAL;
 #endif
 	}
+
+	if (run_buf >= run_last)
+		return -EINVAL;
 
 	*highest_vcn = vcn64 - 1;
 	return 0;

@@ -365,7 +365,7 @@ static int ntfs_fs_reconfigure(struct fs_context *fc)
 	struct super_block *sb = fc->root->d_sb;
 	struct ntfs_sb_info *sbi = sb->s_fs_info;
 	struct ntfs_mount_options *new_opts = fc->fs_private;
-	struct ntfs_mount_options *old_opts;
+	struct ntfs_mount_options *cur_opts = sbi->options;
 	int ro_rw;
 
 	ro_rw = sb_rdonly(sb) && !(fc->sb_flags & SB_RDONLY);
@@ -392,15 +392,25 @@ static int ntfs_fs_reconfigure(struct fs_context *fc)
 	}
 
 	/*
-	 * Take over the new options (including nls_name and the nls
-	 * reference) and release the old ones.  Clear fc->fs_private so that
-	 * ntfs_fs_free() does not free what is now owned by sbi.  Both option
-	 * sets hold their own reference on the same nls table (checked above).
+	 * Keep sbi->options (and its nls/nls_name pointers, verified equal
+	 * above) alive in place to avoid concurrent UAF with readers such as
+	 * ntfs_show_options()/ntfs_read_mft().  Update only scalar and
+	 * bitfield flags and let ntfs_fs_free() release new_opts safely.
 	 */
-	old_opts = sbi->options;
-	sbi->options = new_opts;
-	fc->fs_private = NULL;
-	put_mount_options(old_opts);
+	cur_opts->fs_uid = new_opts->fs_uid;
+	cur_opts->fs_gid = new_opts->fs_gid;
+	cur_opts->fs_fmask_inv = new_opts->fs_fmask_inv;
+	cur_opts->fs_dmask_inv = new_opts->fs_dmask_inv;
+	cur_opts->fmask = new_opts->fmask;
+	cur_opts->dmask = new_opts->dmask;
+	cur_opts->sys_immutable = new_opts->sys_immutable;
+	cur_opts->discard = new_opts->discard;
+	cur_opts->sparse = new_opts->sparse;
+	cur_opts->showmeta = new_opts->showmeta;
+	cur_opts->nohidden = new_opts->nohidden;
+	cur_opts->force = new_opts->force;
+	cur_opts->noacsrules = new_opts->noacsrules;
+	cur_opts->prealloc = new_opts->prealloc;
 
 	return 0;
 }
@@ -677,9 +687,16 @@ static u32 format_size_gb(const u64 bytes, u32 *mb)
 
 static u32 true_sectors_per_clst(const struct NTFS_BOOT *boot)
 {
-	return boot->sectors_per_clusters <= 0x80
-		       ? boot->sectors_per_clusters
-		       : (1u << (0 - boot->sectors_per_clusters));
+	s8 spc;
+
+	if (boot->sectors_per_clusters <= 0x80)
+		return boot->sectors_per_clusters;
+
+	spc = (s8)boot->sectors_per_clusters;
+	if (spc <= -32)
+		return 0;
+
+	return 1u << (0 - (int)spc);
 }
 
 /*
@@ -691,7 +708,7 @@ static int ntfs_init_from_boot(struct super_block *sb, u32 sector_size,
 	struct ntfs_sb_info *sbi = sb->s_fs_info;
 	int err;
 	u32 mb, gb, boot_sector_size, sct_per_clst, record_size;
-	u64 sectors, clusters, mlcn, mlcn2;
+	u64 sectors, clusters, mlcn, mlcn2, t64;
 	struct NTFS_BOOT *boot;
 	struct buffer_head *bh;
 	struct MFT_REC *rec;
@@ -722,34 +739,47 @@ static int ntfs_init_from_boot(struct super_block *sb, u32 sector_size,
 
 	/* cluster size: 512, 1K, 2K, 4K, ... 2M */
 	sct_per_clst = true_sectors_per_clst(boot);
-	if (!is_power_of_2(sct_per_clst))
+	if (!sct_per_clst || !is_power_of_2(sct_per_clst))
 		goto out;
 
 	mlcn = le64_to_cpu(boot->mft_clst);
 	mlcn2 = le64_to_cpu(boot->mft2_clst);
 	sectors = le64_to_cpu(boot->sectors_per_volume);
 
-	if (mlcn * sct_per_clst >= sectors)
+	if (check_mul_overflow(mlcn, (u64)sct_per_clst, &t64) || t64 >= sectors)
 		goto out;
 
-	if (mlcn2 * sct_per_clst >= sectors)
+	if (check_mul_overflow(mlcn2, (u64)sct_per_clst, &t64) || t64 >= sectors)
 		goto out;
 
 	/* Check MFT record size. */
-	if ((boot->record_size < 0 &&
-	     SECTOR_SIZE > (2U << (-boot->record_size))) ||
-	    (boot->record_size >= 0 && !is_power_of_2(boot->record_size))) {
+	if (boot->record_size < 0) {
+		if (boot->record_size <= -32 || boot->record_size > -9)
+			goto out;
+		record_size = 1u << (-(int)boot->record_size);
+		if (record_size < SECTOR_SIZE ||
+		    record_size > MAXIMUM_BYTES_PER_MFT)
+			goto out;
+	} else if (!boot->record_size || !is_power_of_2(boot->record_size)) {
 		goto out;
 	}
 
 	/* Check index record size. */
-	if ((boot->index_size < 0 &&
-	     SECTOR_SIZE > (2U << (-boot->index_size))) ||
-	    (boot->index_size >= 0 && !is_power_of_2(boot->index_size))) {
+	if (boot->index_size < 0) {
+		u32 idx_sz;
+
+		if (boot->index_size <= -32 || boot->index_size > -9)
+			goto out;
+		idx_sz = 1u << (-(int)boot->index_size);
+		if (idx_sz < SECTOR_SIZE || idx_sz > 0x100000)
+			goto out;
+	} else if (!boot->index_size || !is_power_of_2(boot->index_size)) {
 		goto out;
 	}
 
-	sbi->volume.size = sectors * boot_sector_size;
+	if (check_mul_overflow(sectors, (u64)boot_sector_size,
+			       &sbi->volume.size))
+		goto out;
 
 	gb = format_size_gb(sbi->volume.size + boot_sector_size, &mb);
 
@@ -766,7 +796,10 @@ static int ntfs_init_from_boot(struct super_block *sb, u32 sector_size,
 		dev_size += sector_size - 1;
 	}
 
-	sbi->cluster_size = boot_sector_size * sct_per_clst;
+	if (check_mul_overflow(boot_sector_size, sct_per_clst,
+			       &sbi->cluster_size) ||
+	    !sbi->cluster_size)
+		goto out;
 	sbi->cluster_bits = blksize_bits(sbi->cluster_size);
 
 	sbi->mft.lbo = mlcn << sbi->cluster_bits;
@@ -956,12 +989,17 @@ static int ntfs_fill_super(struct super_block *sb, struct fs_context *fc)
 		/* It is ok if no ATTR_LABEL */
 	} else if (!attr->non_res && !is_attr_ext(attr)) {
 		/* $AttrDef allows labels to be up to 128 symbols. */
-		err = utf16s_to_utf8s(resident_data(attr),
-				      le32_to_cpu(attr->res.data_size) >> 1,
-				      UTF16_LITTLE_ENDIAN, sbi->volume.label,
-				      sizeof(sbi->volume.label));
-		if (err < 0)
-			sbi->volume.label[0] = 0;
+		u32 label_sz = le32_to_cpu(attr->res.data_size);
+		const __le16 *label = resident_data_ex(attr, label_sz);
+
+		if (label) {
+			err = utf16s_to_utf8s(label, label_sz >> 1,
+					      UTF16_LITTLE_ENDIAN,
+					      sbi->volume.label,
+					      sizeof(sbi->volume.label));
+			if (err < 0)
+				sbi->volume.label[0] = 0;
+		}
 	} else {
 		/* Should we break mounting here? */
 		//err = -EINVAL;
@@ -1133,7 +1171,8 @@ static int ntfs_fill_super(struct super_block *sb, struct fs_context *fc)
 		goto out;
 	}
 
-	if (inode->i_size < sizeof(struct ATTR_DEF_ENTRY)) {
+	if (inode->i_size < sizeof(struct ATTR_DEF_ENTRY) ||
+	    inode->i_size > 0x100000) {
 		err = -EINVAL;
 		goto put_inode_out;
 	}
@@ -1176,9 +1215,9 @@ static int ntfs_fill_super(struct super_block *sb, struct fs_context *fc)
 			break;
 
 		if (t->type == ATTR_REPARSE)
-			sbi->reparse.max_size = sz;
+			sbi->reparse.max_size = min_t(u64, sz, 0x1000000);
 		else if (t->type == ATTR_EA)
-			sbi->ea_max_size = sz;
+			sbi->ea_max_size = min_t(u64, sz, 0x1000000);
 
 		done += sizeof(struct ATTR_DEF_ENTRY);
 		t += 1;

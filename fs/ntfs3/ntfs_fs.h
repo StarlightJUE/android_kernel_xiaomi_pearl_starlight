@@ -796,7 +796,8 @@ int run_unpack_ex(struct runs_tree *run, struct ntfs_sb_info *sbi, CLST ino,
 #else
 #define run_unpack_ex run_unpack
 #endif
-int run_get_highest_vcn(CLST vcn, const u8 *run_buf, u64 *highest_vcn);
+int run_get_highest_vcn(CLST vcn, const u8 *run_buf, u32 run_buf_size,
+			u64 *highest_vcn);
 
 /* Globals from super.c */
 void *ntfs_set_shared(void *ptr, u32 bytes);

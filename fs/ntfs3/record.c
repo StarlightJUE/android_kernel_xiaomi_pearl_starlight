@@ -224,10 +224,8 @@ struct ATTRIB *mi_enum_attr(struct mft_inode *mi, struct ATTRIB *attr)
 		off += asize;
 	}
 
-	asize = le32_to_cpu(attr->size);
-
 	/* Can we use the first field (attr->type). */
-	if (off + 8 > used) {
+	if (used < off || used - off < 4) {
 		static_assert(ALIGN(sizeof(enum ATTR_TYPE), 8) == 8);
 		return NULL;
 	}
@@ -237,13 +235,18 @@ struct ATTRIB *mi_enum_attr(struct mft_inode *mi, struct ATTRIB *attr)
 		return NULL;
 	}
 
+	if (used - off < 8)
+		return NULL;
+
+	asize = le32_to_cpu(attr->size);
+
 	/* 0x100 is last known attribute for now. */
 	t32 = le32_to_cpu(attr->type);
 	if ((t32 & 0xf) || (t32 > 0x100))
 		return NULL;
 
 	/* Check boundary. */
-	if (off + asize > used)
+	if (asize > used - off)
 		return NULL;
 
 	/* Check size of attribute. */
@@ -257,27 +260,31 @@ struct ATTRIB *mi_enum_attr(struct mft_inode *mi, struct ATTRIB *attr)
 			return NULL;
 
 		t32 = le32_to_cpu(attr->res.data_size);
-		if (t16 + t32 > asize)
+		if (t32 > asize - t16)
 			return NULL;
 
 		return attr;
 	}
 
 	/* Check some nonresident fields. */
-	if (attr->name_len &&
-	    le16_to_cpu(attr->name_off) + sizeof(short) * attr->name_len >
-		    le16_to_cpu(attr->nres.run_off)) {
-		return NULL;
-	}
-
 	if (attr->nres.svcn || !is_attr_ext(attr)) {
-		if (asize + 8 < SIZEOF_NONRESIDENT)
+		if (asize < SIZEOF_NONRESIDENT - 8)
 			return NULL;
 
 		if (attr->nres.c_unit)
 			return NULL;
-	} else if (asize + 8 < SIZEOF_NONRESIDENT_EX)
+	} else if (asize < SIZEOF_NONRESIDENT_EX - 8)
 		return NULL;
+
+	t16 = le16_to_cpu(attr->nres.run_off);
+	if (t16 > asize)
+		return NULL;
+
+	if (attr->name_len &&
+	    (le16_to_cpu(attr->name_off) > t16 ||
+	     sizeof(short) * attr->name_len > t16 - le16_to_cpu(attr->name_off))) {
+		return NULL;
+	}
 
 	return attr;
 }
